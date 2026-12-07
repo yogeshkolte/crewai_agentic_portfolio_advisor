@@ -69,8 +69,8 @@ A task reads earlier reports only through its `context` list; CrewAI pastes thos
 
 | Task | Reads (context) | Also gets from the data snapshot |
 | --- | --- | --- |
-| Events calendar | nothing (`[]`) | `{data_events}` |
-| Market context | nothing (`[]`) | `{data_market}` (compact SPY/QQQ/IWM table + Market internals: VIX/10Y/DXY, breadth, credit spreads, relative leadership + pre-fetched 7-day Yahoo/Finnhub news) |
+| Events calendar | nothing (`[]`) | `{data_events}` (pre-fetched Finnhub/Yahoo earnings & dividends plus official Dec 2026–Dec 2027 Fed/BLS/BEA macro dates from `data/macro_calendar.csv`) |
+| Market context | nothing (`[]`) | `{data_market}` (compact SPY/QQQ/IWM table + Market internals: VIX/10Y/DXY, breadth, credit spreads, relative leadership + Finnhub-first 7-day URL-less news with 3-failure Yahoo circuit breaker) |
 | Holdings fundamentals | events | `{data_fundamentals_holdings}` (full holdings fundamentals with pre-computed prospective return + 7-day holdings news; uses batch `peer_multiples` for peers) |
 | Watchlist screen | events | `{data_fundamentals_watchlist}` (Portfolio fit table + compact 1-row-per-symbol screening table with pre-computed 90d EPS revisions and deterioration flags), `{data_track_record_scores}` |
 | Technicals | events | `{data_prices}` (compact horizontal table for all symbols with RS vs both SPY and each name's SPDR sector ETF) |
@@ -78,7 +78,7 @@ A task reads earlier reports only through its `context` list; CrewAI pastes thos
 | Risk | events, holdings, watchlist, technicals (not market) | `{data_portfolio}`, `{data_status}` (summary + non-OK rows only) |
 | Action plan | all six earlier reports | `{data_status}` (summary + non-OK rows only), `{data_track_record}` (past plans scored vs SPY, open items of the last plan) |
 
-- **The explicit-context trap.** A task with no `context` key receives every earlier task's output. Events and market set `[]` so they start clean.
+- **The explicit-context trap.** A task with no `context` key receives every earlier task's output. Events, market, and options strategy set `[]` so they start clean.
 - **Length caps.** Each expected output (in `task_profiles.yaml`) ends with a "Length: …" limit, which keeps what risk and plan read short and fast.
 - **Memory off.** `memory: false`. Each run starts fresh, so last week's opinions never leak into this week's numbers, and no embedding calls are made.
 
@@ -91,7 +91,7 @@ flowchart TD
     PR["<b>Build the prompt</b><br/>role, goal, backstory + task description + expected output<br/>+ context reports, today's date, Markdown instruction"]
     L["<b>Agent loop</b><br/>LLM reply, tool call, result, until a final answer<br/>capped by max_iter, max_execution_time, max_rpm<br/>hooks.py runs before each tool and LLM call"]
     TL["<b>Tools</b><br/>same-call cache<br/>disk cache, retries<br/>ERROR, not raise"]
-    C["<b>Combined check: check_&lt;task&gt;</b><br/>1. safety rules, checked on every attempt<br/>2. content rules: tables, limits, required sections<br/>3. plain-English review on gpt-5-mini"]
+    C["<b>Combined check: check_&lt;task&gt;</b><br/>1. safety rules, checked on every attempt<br/>2. Python post-assembly (watchlist/technicals) &amp; content rules<br/>3. plain-English review on provider's judge tier (where needed)<br/>4. action-plan formatting (report_formatter.py)"]
     OK["<b>Pass</b><br/>output_file saved<br/>next task starts"]
     DG["<b>Last attempt fails</b><br/>saved with DEGRADED banner<br/>run continues"]
     ST["<b>Safety still fails</b><br/>no degrade allowed<br/>the run stops"]
@@ -113,9 +113,9 @@ flowchart TD
 - **Prompt.** CrewAI builds it from the agent (role, goal, backstory with operating rules and the fallback rule) and the task (description, expected output, context reports). `inject_date` adds today's date; `markdown` asks for Markdown.
 - **Agent loop.** The model answers, calls tools, reads results, and repeats until it gives a final answer or hits `max_iter` or `max_execution_time`. `respect_context_window` trims history instead of crashing.
 - **Hooks.** `hooks.py` runs before and after every tool and LLM call: it blocks trading-like tools, keeps the website reader on an allowlist (also given to the agent in its prompt), enforces hard per-task search/scrape budgets, truncates oversized web/search payloads, flags prompt injection and caps LLM iterations.
-- **Caching & batching.** `data_snapshot.py` prefetches 2y daily OHLCV for every ticker in a single batched `yf.download` call (`market_data.prefetch_ohlcv`) shared across `price_indicators`, `market_internals`, `portfolio_analytics`, and `events_calendar`. CrewAI's `cache: true` reuses identical tool calls within a run, and `market_data.py` adds a same-day disk cache (including FRED spreads and 7-day news) and retries across runs.
-- **Check & post-assembly.** One `check_<task>` runs safety, then optional deterministic Python post-assembly (`assemble_watchlist_report` attaches `Sector`/`Diversification`, sums `Total`, sorts, and ranks; `assemble_technicals_report` merges the 6 factual indicator columns from `PRICE_FACTS`), then content rules (including `options_strategy_checks`, which verifies `options.csv` symbol coverage, Level 4 margin and ±15% stress-test reporting, and blocks undefined-risk short options spanning earnings), then the plain-English review where needed. Once `check_action_plan` accepts the final plan, `report_formatter.format_action_plan` normalizes it into a uniform Gemini-style layout with an **At a Glance** callout box regardless of LLM provider, and `ui/app.py` + `ui/styling.py` render trade cards, color-coded badges, clickable pre-trade checklists, and symbol spotlights across every tab. A check failure re-runs the whole agent task with the problems as feedback. On the last attempt the report is kept with a banner, unless safety still fails.
-- **Output.** `output_file` is written only after the check, so a saved report has always passed or is marked degraded. Events from every step go to the observability listener and the checkpoint writer.
+- **Caching & batching.** `data_snapshot.py` (and `options_strategy_chain.py`) prefetch 2y daily OHLCV for every ticker in a single batched `yf.download` call (`market_data.prefetch_ohlcv`) shared across `price_indicators`, `market_internals`, `portfolio_analytics`, `events_calendar`, and `options_strategy_chain`. News queries Finnhub first with a 3-failure Yahoo news circuit breaker and compact URL-less headlines. CrewAI's `cache: true` reuses identical tool calls within a run, and `market_data.py` adds a disk cache (15-min on options chains, 2h on news, 12h on FRED/peer multiples, same-day on OHLCV/fundamentals) and retries across runs.
+- **Check & post-assembly.** One `check_<task>` runs safety, then optional deterministic Python post-assembly (`assemble_watchlist_report` attaches `Sector`/`Diversification`, sums `Total`, sorts, and ranks; `assemble_technicals_report` merges the 6 factual indicator columns from `PRICE_FACTS`), then content rules (including `technicals_earnings_flagged` and `options_strategy_checks`, which verifies `options.csv` symbol coverage, Level 4 margin and ±15% stress-test reporting, and blocks undefined-risk short options spanning earnings), then the plain-English review on the provider's `judge` tier (`gemini-4-hydrogen` on Gemini & DeepSeek, `gpt-5-mini` on OpenAI, `claude-haiku-5-5` on Anthropic — skipped for tasks checked fully in code: `events`, `technicals`, `risk`, `options_strategy`). Once `check_action_plan` accepts the final plan, `report_formatter.format_action_plan` normalizes it into a uniform Gemini-style layout with an **At a Glance** callout box regardless of LLM provider, and `ui/app.py` + `ui/styling.py` render trade cards, color-coded badges, clickable pre-trade checklists, symbol spotlights, and one-click HTML briefings across every tab. A check failure re-runs the whole agent task with the problems as feedback. On the last attempt the report is kept with a banner, unless safety still fails.
+- **Output & observability.** `output_file` is written only after the check, so a saved report has always passed or is marked degraded. Events from every step go to the checkpoint writer and `observability.py`, which parses Gemini's native `prompt_token_count` and `reasoning_tokens`, tracks cached-input discounts (including Gemini 4's 95% cache rate) with an offline LiteLLM fallback table, and writes `output/runs/<timestamp>/summary.md`.
 
 ## How each setting shapes behavior
 
@@ -130,10 +130,10 @@ flowchart TD
 | `expected_output` "Length: …" | Per task | Shapes the answer and becomes part of the prompt | Short reports make risk and plan faster and cheaper |
 | `markdown` | `true` | Asks for Markdown output | Tables the checks and the viewer can parse |
 | `llm` | `{"python": "models.<agent>"}` | Loads the agent's model from `models.py` | One file (`models.jsonc`) switches provider or mixes models per agent |
-| `reasoning_effort` / provider thinking controls (in `models.py` / `models.jsonc`) | OpenAI/Azure (`minimal`/`low`/`medium`); DeepSeek (`disabled`/`low`/`high`); Gemini (`LOW`/`MEDIUM`); Anthropic (`off`/`budget:4096`) | Translates one unified effort knob into each provider's native thinking/reasoning parameter | Prevents unbounded thinking burn across every provider while keeping deep reasoning where judgement matters |
+| `reasoning_effort` / provider thinking controls (in `models.py` / `models.jsonc`) | OpenAI/Azure (`minimal`/`low`/`medium`); DeepSeek (`disabled`/`low`/`high`, with `fundamentals` & `risk` at `low` and `judge` on `gemini-4-hydrogen` `MINIMAL`); Gemini (`MINIMAL`/`LOW`/`MEDIUM`); Anthropic (`off`/`budget:4096`) | Translates one unified effort knob into each provider's native thinking/reasoning parameter | Prevents unbounded thinking burn across every provider while keeping deep reasoning where judgement matters |
 | `max_iter` | 8–20 | Caps think/tool-call rounds per task | Stops a looping agent |
 | `max_execution_time` | 300–900 s | Caps wall time per task | A stuck tool can't hold up the run |
-| `max_rpm` | 15–20 per agent, 30 per crew | Throttles requests per minute | Stays under API rate limits with four agents in parallel |
+| `max_rpm` | 15–20 per agent, 30 per crew | Throttles requests per minute | Stays under API rate limits with five agents in parallel |
 | `max_retry_limit` | 2 | Retries an agent after an LLM or tool error | Absorbs transient API errors |
 | `allow_delegation` | `false` | Removes the "ask a coworker" tools | Predictable cost, no agent-to-agent loops |
 | `inject_date`, `respect_context_window` | `true` | Adds today's date; trims history if the window fills | Correct "as of" dates; no context-overflow crash |
