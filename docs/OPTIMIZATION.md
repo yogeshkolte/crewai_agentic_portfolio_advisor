@@ -32,6 +32,22 @@ Measured on recent runs with 12 holdings and 48 watchlist symbols:
 | 10 | `6441bd1` | `chat/server.py`, `chat/stock_tools.py` | Unbounded raw JSON tool history in multi-turn chat; after-hours `1m` Yahoo fetches | Compact `role='tool'` payloads older than the latest 6 messages; skip `1m` intraday fetch outside US regular trading hours | Keeps long stock-chat sessions cheap and removes unnecessary off-hours Yahoo calls |
 | 11 | `6366847` | `models.py` | Reasoning-token overhead across all providers (DeepSeek 75–79%, OpenAI 60% / 92.8% on judge, Anthropic had no thinking translation, Azure missing from `_EFFORT`) | Unified `_TIER_EFFORT` defaults + `_translate_provider_params()` across Gemini (`ThinkingConfig`), OpenAI/Azure (`reasoning_effort`, judge → `minimal`), DeepSeek (`minimal`/`none` → `extra_body={"thinking": {"type": "disabled"}}`), and Anthropic (`AnthropicThinkingConfig`, budget 4096/8192 on medium/high, off on low/none) | Consistent bounded reasoning across every provider and near-zero reasoning overhead on judges/mechanical tasks |
 | 12 | `f7d952d` | `models.jsonc` | `watchlist_screener` and `technical_analyst` were still in `research` tier; Anthropic `research`/`judge` were on Opus | Moved `watchlist_screener` and `technical_analyst` to `fast`; set OpenAI `judge` to `minimal`, DeepSeek `judge`/`events` to `minimal` (thinking disabled), Anthropic `fast`/`judge` to Haiku and `research` to Sonnet | Cuts cost & thinking tokens on two high-output table-reading tasks across every provider |
+| 13 | `b557302` | `market_data.py`, `data_snapshot.py` | Yahoo `.news` failed across ~60 tickers (`Data issues: 102`), and long Finnhub redirect URLs expanded `data_market` to 31.8 KB | Query Finnhub first when `FINNHUB_API_KEY` is set; add 3-failure Yahoo news circuit breaker; omit URLs and cap at 2 headlines/holding, 1/watchlist | Clears Yahoo news warning spam and cuts pre-fetched news payload by ~70–75% |
+| 14 | `48eff0c` | `observability.py` | `gemini-4-hydrogen`/`gemini-4-neon` showed `+ n/a`; Gemini cached-input discount (90% / 95%) was missing | Added Gemini 4 rates (with 95% cache discount), fixed Gemini 3.x 90% cache rates, and added offline fallback to LiteLLM's local price map | Exact all-in dollar cost reporting with zero `+ n/a` for all configured and future models |
+
+---
+
+## Verified Live Benchmark (`2026-12-04` vs `2026-12-07`, Gemini 4 Stack)
+
+| Metric | `2026-12-04` (Before) | `2026-12-07` (After commits 1–12) | Delta |
+|---|---:|---:|---:|
+| Wall-clock duration | 13m 46s | **5m 34s** | **-59.6%** |
+| Model calls | 40 | **18** | **-55.0%** |
+| Tool calls (`Serper` / peer lookups) | 53 (34 / 18) | **13 (11 / 1)** | **-75.5%** |
+| Guardrail failures | 4 | **0** | **-100%** |
+| Output tokens (reasoning) | 173,422 (121,280) | **73,761 (42,716)** | **-57.5% (-64.8% reasoning)** |
+| Snapshot size | 211.4 KB | **115.7 KB** | **-45.3%** |
+| Repriced dollar cost (`48eff0c` rates) | >\$1.705 output+cached only (~\$2.10–\$2.35 real) | **\$1.166 all-in** | **~-45% to -50%** |
 
 ---
 
