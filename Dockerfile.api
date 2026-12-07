@@ -1,0 +1,27 @@
+# Unified Python image for BOTH:
+#   - advisor-api    (default CMD: uvicorn api.server:app)
+#   - advisor-worker (override CMD: uv run python worker.py)
+# Cloud-agnostic: runs identically on GCP Cloud Run, AWS App Runner / ECS Fargate, or local Docker.
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy \
+    CREWAI_DMN=1 \
+    REPORT_VIEWER=off \
+    PORT=8000
+
+RUN pip install --no-cache-dir uv
+
+WORKDIR /app
+
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev
+
+COPY . .
+
+RUN mkdir -p /app/data /app/output /app/.cache
+
+EXPOSE 8000
+
+CMD ["sh", "-c", "uv run uvicorn api.server:app --host 0.0.0.0 --port ${PORT:-8000}"]
