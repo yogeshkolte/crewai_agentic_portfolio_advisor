@@ -85,6 +85,7 @@ crewai_agentic_portfolio_advisor/
 ├── track_record.py         # scores past plans and watchlist scores vs SPY, fed back into the next run
 ├── market_data.py          # retries, short-lived cache, backup sources (Finnhub, SEC EDGAR)
 ├── observability.py        # run reports in output/runs/
+├── report_formatter.py     # consistent Gemini-style formatting, At-a-Glance callout, and HTML export for action plans
 ├── ui/app.py               # report viewer (uv run streamlit run ui/app.py)
 ├── hooks.py                # blocks trading tools, limits websites, flags prompt injection
 ├── data/
@@ -251,6 +252,16 @@ uv run streamlit run ui/app.py   # opens http://localhost:8501
 - **Run report tab:** cost and tokens per task, the full run summary, and any rejected reports with the reasons they failed.
 
 It's read-only and only accepts connections from your own computer (`.streamlit/config.toml`), because the reports describe your holdings. Press **Refresh** after a new run.
+
+### Consistent report formatting & standalone HTML briefing
+
+Every final action plan (`*_07_action_plan.md`) is automatically normalized by `report_formatter.py` (inside `guardrails.check_action_plan`) so the layout stays identical regardless of which LLM provider generated the draft — adding an **At a Glance — Don't Miss** alert box, canonical numbered sections (`1`–`10`) with dividers, ticker/date code pills, color-coded action badges, tabular upcoming events, and interactive `- [ ]` pre-trade checkboxes. You can also run it on any past or current report from the command line, or export a self-contained HTML briefing:
+
+```bash
+uv run python report_formatter.py -i                              # format latest action plan in place
+uv run python report_formatter.py output/20261207_07_action_plan.md --html --open  # export & open HTML
+uv run python report_formatter.py --all -i                        # normalize all output/*_07_action_plan.md
+```
 
 ---
 
