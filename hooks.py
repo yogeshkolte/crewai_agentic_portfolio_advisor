@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from urllib.parse import urlparse
 
 log = logging.getLogger("portfolio_crew.hooks")
@@ -47,6 +48,48 @@ INJECTION = re.compile(
 )
 MAX_LLM_ITERATIONS = 25
 BLOCKED = "Tool execution blocked by hook"  # CrewAI's result text for a blocked call
+
+# Hard per-task research budgets (TOOL_BUDGETS=off disables). Prompt-only budgets were
+# routinely exceeded (e.g. market_context_task ran 14-20 tool calls despite a 6+3 budget).
+ENFORCE_BUDGETS = os.getenv("TOOL_BUDGETS", "on").lower() != "off"
+TASK_TOOL_BUDGETS: dict[str, dict[str, int]] = {
+    "events_calendar_task": {"search": 6, "scrape": 0},
+    "market_context_task": {"search": 6, "scrape": 3},
+    "holdings_fundamental_review_task": {"search": 8, "scrape": 0},
+}
+DEFAULT_TOOL_BUDGET = {"search": 10, "scrape": 3}
+
+# Cap noisy web/scrape tool results so one huge article cannot bloat every subsequent LLM turn.
+MAX_TOOL_OUTPUT_CHARS = {"scrape": 5000, "search": 6000}
+
+_BUDGET_LOCK = threading.Lock()
+_TOOL_COUNTS: dict[tuple[str, str], int] = {}
+_LAST_BUDGET_BLOCK: dict[tuple[str, str], str] = {}
+
+
+def _tool_kind(tool_name: str) -> str | None:
+    n = (tool_name or "").lower()
+    if "serper" in n or "search" in n:
+        return "search"
+    if "scrape" in n or "website" in n:
+        return "scrape"
+    return None
+
+
+def _task_name(context) -> str:
+    task = getattr(context, "task", None)
+    name = getattr(task, "name", None) if task is not None else None
+    if name:
+        return str(name)
+    agent = getattr(context, "agent", None)
+    return str(getattr(agent, "role", None) or "(unknown)")
+
+
+def reset_budgets() -> None:
+    """Clear per-task tool call counters (called between runs or in tests)."""
+    with _BUDGET_LOCK:
+        _TOOL_COUNTS.clear()
+        _LAST_BUDGET_BLOCK.clear()
 
 
 def allowed_sources_text() -> str:
@@ -89,7 +132,50 @@ if before_tool_call:
             return False
         return None
 
+    @before_tool_call
+    def enforce_tool_budget(context):
+        """Enforce hard per-task search/scrape budgets so runaway research loops stop immediately."""
+        if not ENFORCE_BUDGETS:
+            return None
+        kind = _tool_kind(getattr(context, "tool_name", "") or "")
+        if kind is None:
+            return None
+        # Do not burn a scrape slot if the domain allowlist would block this URL anyway.
+        if kind == "scrape":
+            args = getattr(context, "tool_input", None) or {}
+            url = args.get("website_url") or args.get("url") if isinstance(args, dict) else str(args)
+            if url and not _domain_allowed(url):
+                return None
+        tname = _task_name(context)
+        limit = TASK_TOOL_BUDGETS.get(tname, DEFAULT_TOOL_BUDGET).get(kind, 10)
+        key = (tname, kind)
+        with _BUDGET_LOCK:
+            used = _TOOL_COUNTS.get(key, 0)
+            if used >= limit:
+                msg = (f"BUDGET REACHED: {tname} has used all {limit} allowed {kind} call(s). "
+                       "Do not make more search/scrape calls; write your complete final report now "
+                       "using the PRE-FETCHED DATA and tool outputs already gathered.")
+                _LAST_BUDGET_BLOCK[key] = msg
+                log.warning("Blocked %s call for %s: budget of %d reached", kind, tname, limit)
+                return False
+            _TOOL_COUNTS[key] = used + 1
+            _LAST_BUDGET_BLOCK.pop(key, None)
+        return None
+
 if after_tool_call:
+
+    @after_tool_call
+    def explain_budget_block(context):
+        """Replace CrewAI's generic hook-block text with a clear budget-reached instruction."""
+        result = getattr(context, "tool_result", None)
+        if not str(result or "").startswith(BLOCKED):
+            return None
+        kind = _tool_kind(getattr(context, "tool_name", "") or "")
+        if kind is None:
+            return None
+        key = (_task_name(context), kind)
+        with _BUDGET_LOCK:
+            return _LAST_BUDGET_BLOCK.pop(key, None)
 
     @after_tool_call
     def explain_blocked_scrape(context):
@@ -108,6 +194,18 @@ if after_tool_call:
         return (f"BLOCKED: {url} was not read: {why}. Read pages only from: {allowed_sources_text()}. "
                 "Pick a search result from one of these domains, use the PRE-FETCHED DATA in your task, "
                 "or write N/A (unavailable). Do not try other domains that are not on the list.")
+
+    @after_tool_call
+    def truncate_web_output(context):
+        """Cap large web search/scrape payloads so one giant page does not bloat multi-turn context."""
+        kind = _tool_kind(getattr(context, "tool_name", "") or "")
+        if kind is None:
+            return None
+        result = getattr(context, "tool_result", None)
+        cap = MAX_TOOL_OUTPUT_CHARS.get(kind)
+        if isinstance(result, str) and cap and len(result) > cap:
+            return result[:cap] + f"\n\n[Truncated from {len(result):,} to {cap:,} chars to save context tokens.]"
+        return None
 
     @after_tool_call
     def flag_prompt_injection(context):

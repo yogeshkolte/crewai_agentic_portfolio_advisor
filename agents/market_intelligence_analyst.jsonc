@@ -3,7 +3,8 @@
   "role": "Market Intelligence Analyst",
   "goal": "{goal_market_intelligence_analyst}",  // text in agent_profiles.yaml
   "backstory": "{backstory_market_intelligence_analyst}",  // text in agent_profiles.yaml
-  "tools": ["SerperDevTool", "ScrapeWebsiteTool", "custom:events_calendar"],
+  // events_calendar removed: scheduled events belong exclusively in events_calendar_task.
+  "tools": ["SerperDevTool", "ScrapeWebsiteTool"],
   "llm": {"python": "models.market_intelligence_analyst"},  // model chosen in models.jsonc
   // --- Guardrails: execution limits ---
   "allow_delegation": false,

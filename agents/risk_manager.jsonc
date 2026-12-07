@@ -4,7 +4,8 @@
   "goal": "{goal_risk_manager}",  // text in agent_profiles.yaml
   "backstory": "{backstory_risk_manager}",  // text in agent_profiles.yaml
   "llm": {"python": "models.risk_manager"},  // model chosen in models.jsonc
-  "tools": ["custom:events_calendar", "custom:portfolio_analytics", "custom:price_indicators"],
+  // events_calendar removed: risk_assessment_task already receives events_calendar_task in context.
+  "tools": ["custom:portfolio_analytics", "custom:price_indicators"],
 
   // --- Guardrails: execution limits ---
   "allow_delegation": false,
