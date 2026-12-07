@@ -1,14 +1,14 @@
 # How the Portfolio Advisor crew works in CrewAI
 
-How CrewAI loads and runs the eight agents, how data flows between tasks, and why each setting has the value it has. Written for CrewAI 1.15.
+How CrewAI loads and runs the nine agents (including the dedicated Level 4 Options Strategy Desk), how data flows between tasks, and why each setting has the value it has. Written for CrewAI 1.15.
 
 ## What `crewai run` does
 
 `crewai run` turns two kinds of JSONC files into Python objects, then starts one kickoff. Nothing runs until every agent, tool and task has loaded, so a broken reference fails in seconds, not mid-run.
 
-1. **Load the crew.** `crewai.project.crew_loader.load_crew` reads `crew.jsonc` (crew settings, inputs, risk profile, tasks) and each `agents/<name>.jsonc` (role, goal, backstory, model, tools, limits).
-2. **Build the agents.** Each agent's `"llm"` is a Python reference, `{"python": "models.<agent>"}`. CrewAI reads that attribute from `models.py`, which looks up the agent's tier and the chosen provider in `models.jsonc` and returns an `LLM` object. A `deepseek/...` model goes through CrewAI's OpenAI-compatible client to api.deepseek.com; Anthropic and Gemini use CrewAI's native clients. Because the model is picked at load time, `MODEL_PROVIDER=openai crewai run` switches every agent without editing a file.
-3. **Load the tools.** Each `custom:<name>` entry imports `tools/<name>.py` and takes the first `BaseTool` subclass in it (including `custom:web_reader`, which extracts clean Markdown articles via `trafilatura` instead of raw HTML chrome). Built-in tools (Serper web search) load by name.
+1. **Load the crew.** `crewai.project.crew_loader.load_crew` reads `crew.jsonc` (crew settings, inputs, risk profile, tasks) and each `agents/<name>.jsonc` (role, goal, backstory, model, tools, skills, limits).
+2. **Build the agents.** Each agent's `"llm"` is a Python reference, `{"python": "models.<agent>"}`. CrewAI reads that attribute from `models.py`, which looks up the agent's tier and the chosen provider in `models.jsonc` and returns an `LLM` object. A `deepseek/...` model goes through CrewAI's OpenAI-compatible client to api.deepseek.com; Anthropic and Gemini use CrewAI's native clients. Because the model is picked at load time, `MODEL_PROVIDER=openai crewai run` switches every agent without editing a file. Agents with a `"skills"` entry (e.g., `options_strategist` loading `skills/options-strategy-desk/SKILL.md`) attach reusable institutional playbooks natively via CrewAI's skills loader.
+3. **Load the tools.** Each `custom:<name>` entry imports `tools/<name>.py` and takes the first `BaseTool` subclass in it (including `custom:web_reader` for `trafilatura` Markdown extraction, `custom:peer_multiples` for batch peer valuation, and `custom:options_strategy_chain` for full calls+puts Greeks and volatility diagnostics). Built-in tools (Serper web search) load by name.
 4. **Resolve Python references.** Every `{"python": "module.attr"}` (guardrails, before/after kickoff callbacks) is imported from the project root, so `guardrails.py`, `observability.py` and `hooks.py` sit beside `crew.jsonc`.
 5. **Kick off and exit.** With `CREWAI_DMN=1` in `.env`, CrewAI skips its full-screen display and input prompts, prints plain output, and the process ends when the action plan is saved.
 
@@ -18,31 +18,33 @@ The run fetches all market data once, before any agent starts, then each task ge
 
 ```mermaid
 flowchart TD
-    B["<b>Before kickoff</b><br/>validate_inputs checks the CSVs<br/>data_snapshot fetches all market data once<br/>start_run opens the run folder"]
-    E["<b>Events calendar</b><br/>sync · Flash (low) · runs first"]
+    B["<b>Before kickoff</b><br/>validate_inputs checks the CSVs<br/>data_snapshot fetches all market data once<br/>options_strategy_chain prefetches options.csv (when enabled)<br/>start_run opens the run folder"]
+    E["<b>Events calendar</b><br/>sync · fast tier · runs first"]
     subgraph P["parallel (async)"]
-        M["<b>Market context</b><br/>Flash (high)<br/>context: none"]
-        H["<b>Fundamentals</b><br/>v4-pro (high)<br/>context: events"]
-        W["<b>Watchlist screen</b><br/>Flash (low)<br/>context: events"]
-        T["<b>Technicals</b><br/>Flash (low)<br/>context: events"]
+        M["<b>Market context</b><br/>research tier<br/>context: []"]
+        H["<b>Fundamentals</b><br/>strong tier<br/>context: events"]
+        W["<b>Watchlist screen</b><br/>fast tier<br/>context: events"]
+        T["<b>Technicals</b><br/>fast tier<br/>context: events"]
+        O["<b>Options strategy</b><br/>strong tier · skill<br/>context: [] · options.csv"]
     end
-    R["<b>Risk assessment</b><br/>sync · waits for all four · v4-pro (high)"]
-    A["<b>Action plan</b><br/>sync · v4-pro (high) · reads all six reports"]
-    F["<b>After kickoff</b><br/>finish_run writes summary.md; the process exits"]
+    R["<b>Risk assessment</b><br/>sync · waits for parallel tasks · strong tier"]
+    A["<b>Action plan</b><br/>sync · strong tier · reads six core reports<br/>formatted by report_formatter.py"]
+    F["<b>After kickoff</b><br/>finish_run writes summary.md; viewer opens"]
     B --> E
-    E --> M & H & W & T
-    M & H & W & T --> R
+    E --> M & H & W & T & O
+    M & H & W & T & O --> R
     R --> A --> F
 ```
 
-- **Before-kickoff callbacks** run in order: `guardrails.validate_inputs` checks the CSVs, sets `file_date`, and calls `data_snapshot.build`, which fills the `{data_*}` inputs and saves `output/YYYYMMDD_00_data_snapshot.md`; then `observability.start_run` opens the run folder.
+- **Before-kickoff callbacks** run in order: `guardrails.validate_inputs` checks the CSVs, sets `file_date`, calls `data_snapshot.build` (filling `{data_*}` and saving `output/YYYYMMDD_00_data_snapshot.md`), and—when `options_strategy_task` is enabled in `crew.jsonc`—runs `tools.options_strategy_chain.build_options_dossier` on `data/options.csv` to fill `{data_options}` in parallel; then `observability.start_run` opens the run folder.
+- **Standalone Options Desk mode.** `options_strategist.py` can also run the Options Strategy Desk agent completely on its own (`uv run python options_strategist.py`, reading `data/options.csv` or `--symbols`), reusing the same `skills/options-strategy-desk/SKILL.md` skill, `tools/options_strategy_chain.py` pre-fetcher, `guardrails.check_options_strategy`, and `observability.py` run reports without invoking the rest of the crew. Toggle inclusion in `crewai run` anytime with `uv run python scripts/toggle_options_strategist.py on|off`.
 - **Interpolation.** CrewAI replaces every `{placeholder}` in agent goals and backstories, task descriptions and `output_file` paths with the inputs, so `{file_date}` names each report and `{data_events}` pastes the events data into the events prompt. Each agent's goal and backstory, and each task's description and expected output, are themselves placeholders (`{goal_risk_manager}`, `{description_risk_assessment_task}`), filled by `validate_inputs` from `agent_profiles.yaml` and `task_profiles.yaml`. CrewAI does not look inside the text it inserts, so `validate_inputs` fills the placeholders in that text (`{portfolio}`, `{data_events}`) itself, after the data snapshot.
 - **Why fetch once.** If each agent called Yahoo on its own, the run would be slow, rate-limited and inconsistent between reports. Now every report reads the same numbers and agents call tools only for a gap or an `ERROR`.
 - **After-kickoff callback** `observability.finish_run` writes the run report; with `CREWAI_DMN=1` the process then exits.
 
 ## Sequential process with parallel async tasks
 
-The crew uses `Process.sequential`, with four tasks marked `async_execution: true` so they run at the same time. There is no manager agent: the order in `crew.jsonc` is the plan.
+The crew uses `Process.sequential`, with up to five tasks marked `async_execution: true` (`market_context_task`, `holdings_fundamental_review_task`, `watchlist_screening_task`, `technical_analysis_task`, and `options_strategy_task`) so they run at the same time. There is no manager agent: the order in `crew.jsonc` is the plan.
 
 How CrewAI treats async tasks in a sequential crew:
 
@@ -54,7 +56,8 @@ How CrewAI treats async tasks in a sequential crew:
 Design decisions:
 
 - **Events first, alone.** Holdings, watchlist and technicals read the events calendar (earnings dates change how a stock is judged), so events runs sync before them.
-- **Four in parallel.** Market context, holdings fundamentals, watchlist screen and technicals do not read each other, so they share one wait instead of four.
+- **Five in parallel.** Market context, holdings fundamentals, watchlist screen, technicals, and the Level 4 options strategy desk do not read each other, so they share one wait instead of five (options strategy adds essentially zero wall-clock time to `crewai run`).
+- **A dedicated Level 4 Options Strategy Desk agent.** Separate from the optional covered-call-only `options_income_strategist`, `options_strategist` evaluates tickers in `data/options.csv` across the full Level 4 strategy spectrum (verticals, iron condors, calendars/diagonals, PMCC, covered calls, CSPs, collars, naked puts, short strangles, or `NO TRADE`) using `skills/options-strategy-desk/SKILL.md` and `tools/options_strategy_chain.py`. It saves `output/{file_date}_08_options_strategies.md`, which surfaces in the **Options desk** tab of `ui/app.py`.
 - **A separate watchlist agent.** Screening the watchlist is a different job from reviewing holdings; splitting it keeps each prompt short and lets both run in parallel.
 - **Technicals covers every symbol.** It reads holdings and watchlist together so the risk and plan steps have one table of levels to work from.
 - **Risk, then plan.** Both need everything before them, so they run sync at the end on the stronger model.
@@ -71,6 +74,7 @@ A task reads earlier reports only through its `context` list; CrewAI pastes thos
 | Holdings fundamentals | events | `{data_fundamentals_holdings}` (full holdings fundamentals with pre-computed prospective return + 7-day holdings news; uses batch `peer_multiples` for peers) |
 | Watchlist screen | events | `{data_fundamentals_watchlist}` (Portfolio fit table + compact 1-row-per-symbol screening table with pre-computed 90d EPS revisions and deterioration flags), `{data_track_record_scores}` |
 | Technicals | events | `{data_prices}` (compact horizontal table for all symbols with RS vs both SPY and each name's SPDR sector ETF) |
+| Options strategy | nothing (`[]`) | `{data_options}` (full calls+puts Black-Scholes Greeks, IV/HV20/HV60, 52w HV rank, term structure, 25Δ skew, 1σ expected move, technical S/R, earnings/ex-div, 45-day macro catalysts, and share/cash context for `data/options.csv`) |
 | Risk | events, holdings, watchlist, technicals (not market) | `{data_portfolio}`, `{data_status}` (summary + non-OK rows only) |
 | Action plan | all six earlier reports | `{data_status}` (summary + non-OK rows only), `{data_track_record}` (past plans scored vs SPY, open items of the last plan) |
 
@@ -110,7 +114,7 @@ flowchart TD
 - **Agent loop.** The model answers, calls tools, reads results, and repeats until it gives a final answer or hits `max_iter` or `max_execution_time`. `respect_context_window` trims history instead of crashing.
 - **Hooks.** `hooks.py` runs before and after every tool and LLM call: it blocks trading-like tools, keeps the website reader on an allowlist (also given to the agent in its prompt), enforces hard per-task search/scrape budgets, truncates oversized web/search payloads, flags prompt injection and caps LLM iterations.
 - **Caching & batching.** `data_snapshot.py` prefetches 2y daily OHLCV for every ticker in a single batched `yf.download` call (`market_data.prefetch_ohlcv`) shared across `price_indicators`, `market_internals`, `portfolio_analytics`, and `events_calendar`. CrewAI's `cache: true` reuses identical tool calls within a run, and `market_data.py` adds a same-day disk cache (including FRED spreads and 7-day news) and retries across runs.
-- **Check & post-assembly.** One `check_<task>` runs safety, then optional deterministic Python post-assembly (`assemble_watchlist_report` attaches `Sector`/`Diversification`, sums `Total`, sorts, and ranks; `assemble_technicals_report` merges the 6 factual indicator columns from `PRICE_FACTS`), then content rules, then the plain-English review where needed. A failure re-runs the whole agent task with the problems as feedback. On the last attempt the report is kept with a banner, unless safety still fails.
+- **Check & post-assembly.** One `check_<task>` runs safety, then optional deterministic Python post-assembly (`assemble_watchlist_report` attaches `Sector`/`Diversification`, sums `Total`, sorts, and ranks; `assemble_technicals_report` merges the 6 factual indicator columns from `PRICE_FACTS`), then content rules (including `options_strategy_checks`, which verifies `options.csv` symbol coverage, Level 4 margin and ±15% stress-test reporting, and blocks undefined-risk short options spanning earnings), then the plain-English review where needed. Once `check_action_plan` accepts the final plan, `report_formatter.format_action_plan` normalizes it into a uniform Gemini-style layout with an **At a Glance** callout box regardless of LLM provider, and `ui/app.py` + `ui/styling.py` render trade cards, color-coded badges, clickable pre-trade checklists, and symbol spotlights across every tab. A check failure re-runs the whole agent task with the problems as feedback. On the last attempt the report is kept with a banner, unless safety still fails.
 - **Output.** `output_file` is written only after the check, so a saved report has always passed or is marked degraded. Events from every step go to the observability listener and the checkpoint writer.
 
 ## How each setting shapes behavior
@@ -118,7 +122,8 @@ flowchart TD
 | Setting | Value here | What it does in CrewAI | Why this value |
 | --- | --- | --- | --- |
 | `process` | `sequential` | Runs tasks in file order, no manager agent | The order is fixed and known; a manager would add cost and drift |
-| `async_execution` | `true` on market, holdings, watchlist, technicals | Consecutive async tasks run together; next sync task waits | Four independent reports share one wait |
+| `async_execution` | `true` on market, holdings, watchlist, technicals, options | Consecutive async tasks run together; next sync task waits | Five independent reports share one wait |
+| `skills` | `["skills"]` on `options_strategist` | Loads `skills/options-strategy-desk/SKILL.md` natively into the agent | Keeps the institutional Level 4 options playbook reusable across standalone and crew runs |
 | `context` | Set on every task (`[]` for none) | Pastes listed reports into the prompt; missing key = all earlier reports | Controls tokens and stops irrelevant reports leaking in |
 | `guardrails` | One `check_<task>` per task | Each guardrail has its own retry loop | One combined check keeps safety checked on every retry |
 | `guardrail_max_retries` | 2 (3 on two tasks) | Re-runs the whole agent task after a failed check | Enough to fix a format slip; the last attempt degrades instead of failing |
