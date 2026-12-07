@@ -148,6 +148,195 @@ def portfolio_fit(held: list[str], watched: list[str], results: dict[str, str], 
     return "\n".join(lines)
 
 
+def _kv(md: str) -> dict[str, str]:
+    """Extract '| Key | Value |' pairs from a vertical tool output table."""
+    out = {}
+    for line in (md or "").splitlines():
+        if line.startswith("|") and "---" not in line:
+            parts = [c.strip() for c in line.strip("|").split("|")]
+            if len(parts) == 2 and parts[0].lower() != "metric":
+                out[parts[0]] = parts[1]
+    return out
+
+
+def compact_prices_table(symbols: list[str], results: dict[str, str], prefix: str = "Prices",
+                         title: str = "Technical indicators (all symbols)") -> str:
+    """Collapse per-symbol vertical price_indicators tables into ONE compact horizontal table.
+
+    Cuts ~45K chars (~11.3K tokens) for 60 symbols down to ~10K chars (~2.5K tokens)
+    without dropping any indicator needed by technical_analyst or market_context.
+    """
+    asof = ""
+    for s in symbols:
+        m = re.search(r"Data as of (\d{4}-\d{2}-\d{2})", results.get(f"{prefix} {s}", ""))
+        if m:
+            asof = f" (close as of {m.group(1)}; Yahoo Finance)"
+            break
+    lines = [
+        f"## {title}{asof}",
+        "| Sym | Close | Trend D/W | SMA 20/50/200 | vs 20/50/200 | RSI | MACD | ATR | 20d S/R | 60d S/R | Vol 20/50 | Ret 1m/3m/6m/12m | RS SPY | RS Sector |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for s in symbols:
+        raw = results.get(f"{prefix} {s}", "")
+        if not raw or raw.startswith("ERROR"):
+            err = (raw.splitlines()[0][:70] if raw else "N/A (missing)")
+            lines.append(f"| {s} | {err} | - | - | - | - | - | - | - | - | - | - | - | - |")
+            continue
+        kv = _kv(raw)
+        close = kv.get("Last close", "N/A").split(" on ")[0]
+        td = kv.get("Daily trend (price vs 50/200 SMA)", "?")
+        tw = kv.get("Weekly trend (10/30-week)", "?")
+        macd = kv.get("MACD / signal / histogram", "N/A")
+        m_cross = "bull" if "bullish" in macd else "bear" if "bearish" in macd else ""
+        macd_short = macd.split(" / ")[0] + (f" ({m_cross})" if m_cross else "")
+        atr = kv.get("ATR(14)", "N/A").replace(" of price", "")
+        rs_spy = kv.get("Relative strength vs SPY", "N/A")
+        rs_sec = "-"
+        for k, v in kv.items():
+            if k.startswith("Relative strength vs ") and k != "Relative strength vs SPY":
+                etf = k.replace("Relative strength vs ", "")
+                rs_sec = f"{etf}: {v}"
+                break
+        lines.append(
+            f"| {s} | {close} | {td}/{tw} | {kv.get('SMA 20 / 50 / 200', 'N/A')} | "
+            f"{kv.get('Price vs SMA 20 / 50 / 200', 'N/A')} | {kv.get('RSI(14)', 'N/A')} | {macd_short} | "
+            f"{atr} | {kv.get('Support / resistance (20d)', 'N/A')} | {kv.get('Support / resistance (60d)', 'N/A')} | "
+            f"{kv.get('Volume 20d vs 50d avg', 'N/A')} | {kv.get('Return 1m / 3m / 6m / 12m', 'N/A')} | "
+            f"{rs_spy} | {rs_sec} |"
+        )
+    return "\n".join(lines)
+
+
+def _extract_subtable(md: str, heading: str) -> list[list[str]]:
+    """Return data rows (list of cell lists) for the markdown table immediately under `heading`."""
+    idx = md.find(heading)
+    if idx == -1:
+        return []
+    rows = []
+    in_table = False
+    for line in md[idx:].splitlines()[1:]:
+        s = line.strip()
+        if not s:
+            if in_table:
+                break
+            continue
+        if s.startswith("|"):
+            if "---" in s:
+                in_table = True
+                continue
+            if in_table:
+                rows.append([c.strip() for c in s.strip("|").split("|")])
+        elif in_table:
+            break
+    return rows
+
+
+def _pct_float(s: str) -> float | None:
+    m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*%", s or "")
+    return float(m.group(1)) if m else None
+
+
+def compact_watchlist_table(watched: list[str], results: dict[str, str]) -> str:
+    """Collapse 48 multi-table watchlist fundamentals (~97K chars) into ONE screening table (~13K chars).
+
+    Pre-computes 4y revenue/margin trends, 90-day EPS estimate revision %, and automatic
+    deterioration flags ('rev down', 'est cut', 'margin down') so watchlist_screener never
+    confuses a 'Cheap for a reason' stock with an undervalued bargain.
+    """
+    lines = [
+        f"## Watchlist fundamentals screening summary ({len(watched)} names; Yahoo Finance)",
+        "Compact screening view of all watchlist names. Flags highlight falling revenue, shrinking operating margin, "
+        "or cut EPS estimates (potential 'Cheap for a reason').",
+        "",
+        "| Sym | Price / MCap | P/E trl/fwd | EV/EBITDA / PEG | FCF% | Grwth Rev/EPS | Margins G/O | NetDebt | ROE | 4y Rev/OpM trend | Fwd EPS grwth (0y/+1y) | EPS rev 90d (0y/+1y) | Target | Flags |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for s in watched:
+        raw = results.get(f"Fundamentals {s}", "")
+        if not raw or raw.startswith("ERROR"):
+            err = (raw.splitlines()[0][:65] if raw else "N/A (missing)")
+            lines.append(f"| {s} | {err} | - | - | - | - | - | - | - | - | - | - | - | ERROR |")
+            continue
+        if "SEC EDGAR" in raw[:200]:
+            lines.append(f"| {s} | SEC EDGAR backup (see snapshot) | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | backup |")
+            continue
+        kv = _kv(raw)
+        pm = " / ".join(kv.get("Price / market cap / EV", "N/A").split(" / ")[:2])
+        pe = kv.get("P/E trailing / forward", "N/A")
+        mult = kv.get("PEG / EV-EBITDA / P-S / P-B", "N/A").split(" / ")
+        ev_peg = f"{mult[1] if len(mult) > 1 else 'N/A'} / {mult[0] if mult else 'N/A'}"
+        fcf_parts = kv.get("FCF (TTM) / FCF yield", "N/A").split(" / ")
+        fcf_y = fcf_parts[1] if len(fcf_parts) > 1 else "N/A"
+        gr = kv.get("Revenue growth (YoY qtr) / earnings growth", "N/A")
+        mgn = " / ".join(kv.get("Gross / operating / net margin", "N/A").split(" / ")[:2])
+        nd_parts = kv.get("Cash / debt / net debt", "N/A").split(" / ")
+        net_debt = nd_parts[2] if len(nd_parts) > 2 else "N/A"
+        roe = kv.get("ROE / ROA", "N/A").split(" / ")[0]
+        tgt_m = re.search(r"implies\s*([+-]?[\d.]+%|N/A)", kv.get("Analyst target mean / low / high", ""))
+        tgt = tgt_m.group(1) if tgt_m else "N/A"
+
+        # Annual trend (newest first -> show latest rev growth & op margin vs oldest)
+        ann = _extract_subtable(raw, "### Annual history")
+        flags = []
+        if ann:
+            lat_rg = ann[0][2] if len(ann[0]) > 2 else "N/A"
+            lat_om = ann[0][3] if len(ann[0]) > 3 else "N/A"
+            old_om = ann[-1][3] if len(ann) > 1 and len(ann[-1]) > 3 else None
+            ann_str = f"rev {lat_rg}, opM {old_om}→{lat_om}" if old_om else f"rev {lat_rg}, opM {lat_om}"
+            rg_v = _pct_float(lat_rg)
+            if rg_v is not None and rg_v < 0:
+                flags.append("rev down")
+            om_new, om_old = _pct_float(lat_om), _pct_float(old_om or "")
+            if om_new is not None and om_old is not None and om_new < om_old - 2.0:
+                flags.append("margin down")
+        else:
+            ann_str = "N/A"
+
+        # Quarterly YoY rev growth check too
+        q_rg = _pct_float(gr.split(" / ")[0])
+        if q_rg is not None and q_rg < 0 and "rev down" not in flags:
+            flags.append("qtr rev down")
+
+        # Forward EPS growth (0y / +1y)
+        eps_rows = {r[0]: r for r in _extract_subtable(raw, "**EPS estimates**") if r}
+        g0 = eps_rows["0y"][-1] if "0y" in eps_rows else "N/A"
+        g1 = eps_rows["+1y"][-1] if "+1y" in eps_rows else "N/A"
+        fwd_gr = f"{g0} / {g1}"
+        if (_pct_float(g0) or 0) < 0:
+            flags.append("0y EPS down")
+
+        # 90d EPS revisions (supports both new compact table with 90d chg col and legacy 5-col table)
+        tr_rows = {r[0]: r for r in _extract_subtable(raw, "**EPS estimate trend (revisions)**") if r}
+        def _rev90(per: str) -> tuple[str, float | None]:
+            r = tr_rows.get(per)
+            if not r:
+                return "N/A", None
+            if len(r) >= 6 and "%" in r[5]:
+                return r[5], _pct_float(r[5])
+            # Legacy format: Period | current | 7d | 30d | 60d | 90d
+            try:
+                cur, d90 = float(r[1].replace(",", "")), float(r[-1].replace(",", ""))
+                if abs(d90) > 1e-9:
+                    pct = (cur / d90 - 1) * 100
+                    return f"{pct:+.1f}%", pct
+            except (ValueError, IndexError):
+                pass
+            return "N/A", None
+
+        r0_s, r0_v = _rev90("0y")
+        r1_s, r1_v = _rev90("+1y")
+        rev_str = f"{r0_s} / {r1_s}"
+        if (r0_v is not None and r0_v < -2.0) or (r1_v is not None and r1_v < -2.0):
+            flags.append("est cut")
+
+        lines.append(
+            f"| {s} | {pm} | {pe} | {ev_peg} | {fcf_y} | {gr} | {mgn} | {net_debt} | {roe} | "
+            f"{ann_str} | {fwd_gr} | {rev_str} | {tgt} | {', '.join(flags) or '-'} |"
+        )
+    return "\n".join(lines)
+
+
 def _safe_fit(held, watched, results, max_sector_pct) -> str:
     try:
         return portfolio_fit(held, watched, results, max_sector_pct)
@@ -189,7 +378,7 @@ def build(holdings: list[dict], watchlist: list[dict], risk_profile: dict, input
         "News holdings": lambda: _md.recent_news_table(held, days=7, max_per_symbol=3),
         "News watchlist": lambda: _md.recent_news_table(watched, days=7, max_per_symbol=2),
     }
-    for s in BENCHMARKS:
+    for s in ("SPY", "QQQ", "IWM"):
         jobs[f"Benchmark {s}"] = (lambda s=s: prices._run(symbol=s))
     # Breadth, credit spreads, macro (VIX/10Y/DXY) and relative leadership (market_internals.py).
     jobs["Market internals"] = lambda: market_internals.build(held, watched)
@@ -225,28 +414,42 @@ def build(holdings: list[dict], watchlist: list[dict], risk_profile: dict, input
 
     secs = time.time() - started
     status_rows = [(name, _status(out)) for name, out in results.items()]
+    non_ok = [(n, st) for n, st in status_rows if st != "OK"]
     failed = [n for n, st in status_rows if not st.startswith("OK")]
     for n in failed:
         log.warning("Data snapshot: %s -> %s", n, dict(status_rows)[n])
 
-    status = "\n".join(
-        [f"Data snapshot fetched at {datetime.now():%H:%M} in {secs:.0f}s: "
-         f"{len(results) - len(failed)} of {len(results)} items OK."
-         + (f" Problems: {', '.join(failed)}." if failed else ""),
-         "", "| Data | Result |", "|---|---|"] + [f"| {n} | {st} |" for n, st in status_rows])
+    # Only list non-OK rows in data_status (previously emitted ~130 OK rows, ~800 tokens,
+    # pasted into both risk_assessment_task and portfolio_action_plan_task).
+    status_lines = [
+        f"Data snapshot fetched at {datetime.now():%H:%M} in {secs:.0f}s: "
+        f"{len(results) - len(failed)} of {len(results)} items OK."
+        + (f" Problems: {', '.join(failed)}." if failed else " All items OK.")
+    ]
+    if non_ok:
+        status_lines += ["", "| Data | Result |", "|---|---|"] + [f"| {n} | {st} |" for n, st in non_ok]
+    status = "\n".join(status_lines)
 
     def join(names: list[str]) -> str:
         return "\n\n".join(results[n] for n in names) or "None."
 
+    # Compact horizontal tables cut prompt tokens by ~70-85% for benchmarks, prices, and watchlist.
+    # SPY/QQQ/IWM get the compact benchmark table; the 11 sector ETFs are already in Market internals.
+    core_benchmarks = compact_prices_table(["SPY", "QQQ", "IWM"], results, prefix="Benchmark",
+                                           title="Broad index benchmarks (SPY, QQQ, IWM)")
+    compact_prices = compact_prices_table(everyone, results, prefix="Prices",
+                                          title=f"Technical indicators ({len(everyone)} holdings & watchlist)")
+    compact_watch = compact_watchlist_table(watched, results)
+
     out = {
         "data_events": results["Events calendar"],
-        "data_market": join([f"Benchmark {s}" for s in BENCHMARKS]
-                            + ["Market internals", "News holdings", "News watchlist"]),
-        "data_prices": join([f"Prices {s}" for s in everyone]),
+        "data_market": "\n\n".join([core_benchmarks, results["Market internals"],
+                                    results["News holdings"], results["News watchlist"]]),
+        "data_prices": compact_prices,
         "data_fundamentals_holdings": join([f"Fundamentals {s}" for s in held] + ["News holdings"]),
         "data_fundamentals_watchlist": (
             _safe_fit(held, watched, results, float(risk_profile.get("max_sector_pct", 30)))
-            + "\n\n" + join([f"Fundamentals {s}" for s in watched])),
+            + "\n\n" + compact_watch),
         "data_portfolio": results["Portfolio analytics"],
         "data_track_record": track["data_track_record"],
         "data_track_record_scores": track["data_track_record_scores"],

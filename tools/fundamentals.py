@@ -187,32 +187,45 @@ def _capital_section(t: yf.Ticker) -> str:
     return "\n".join(ret) + "\n\n" + "\n".join(alloc) + "\n\n" + "\n".join(safety)
 
 
-def _estimates(t: yf.Ticker) -> str:
+def _estimates(t: yf.Ticker) -> tuple[str, Optional[float]]:
+    """Compact analyst estimates + revision deltas; also returns forward annual EPS growth (0y/+1y)."""
     out = []
+    fwd_eps_growth: Optional[float] = None
     for label, attr in (("EPS estimates", "earnings_estimate"), ("Revenue estimates", "revenue_estimate")):
         try:
             df = getattr(t, attr)
             if df is not None and not df.empty:
-                cols = [c for c in ("avg", "low", "high", "numberOfAnalysts", "growth") if c in df.columns]
-                lines = [f"**{label}**", "| Period | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
-                for period, r in df[cols].iterrows():
-                    cells = [(_money(r[c]) if label.startswith("Revenue") and c in ("avg", "low", "high")
-                              else _pct(r[c]) if c == "growth" else _ratio(r[c], 0) if c == "numberOfAnalysts" else _ratio(r[c], 2)) for c in cols]
-                    lines.append(f"| {period} | " + " | ".join(cells) + " |")
+                is_rev = label.startswith("Revenue")
+                fmt = (lambda x: _money(x)) if is_rev else (lambda x: _ratio(x, 2))
+                lines = [f"**{label}**", "| Period | Avg (Low–High) | #An | Growth |", "|---|---|---|---|"]
+                for period, r in df.iterrows():
+                    avg = fmt(r["avg"]) if "avg" in df.columns else "N/A"
+                    rng = (f" ({fmt(r['low'])}–{fmt(r['high'])})"
+                           if "low" in df.columns and "high" in df.columns and _ok(r["low"]) and _ok(r["high"]) else "")
+                    n_an = _ratio(r["numberOfAnalysts"], 0) if "numberOfAnalysts" in df.columns else "N/A"
+                    gr = r["growth"] if "growth" in df.columns else None
+                    if not is_rev and str(period) in ("+1y", "0y") and _ok(gr) and fwd_eps_growth is None:
+                        fwd_eps_growth = float(gr)
+                    lines.append(f"| {period} | {avg}{rng} | {n_an} | {_pct(gr)} |")
                 out.append("\n".join(lines))
         except Exception:
             pass
     try:
         trend = t.eps_trend
         if trend is not None and not trend.empty:
-            cols = [c for c in ("current", "7daysAgo", "30daysAgo", "60daysAgo", "90daysAgo") if c in trend.columns]
-            lines = ["**EPS estimate trend (revisions)**", "| Period | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
-            for period, r in trend[cols].iterrows():
-                lines.append(f"| {period} | " + " | ".join(_ratio(r[c], 2) for c in cols) + " |")
+            lines = ["**EPS estimate trend (revisions)**", "| Period | Current | 30d ago | 90d ago | 30d chg | 90d chg |",
+                     "|---|---|---|---|---|---|"]
+            for period, r in trend.iterrows():
+                cur = float(r["current"]) if "current" in trend.columns and _ok(r["current"]) else None
+                d30 = float(r["30daysAgo"]) if "30daysAgo" in trend.columns and _ok(r["30daysAgo"]) else None
+                d90 = float(r["90daysAgo"]) if "90daysAgo" in trend.columns and _ok(r["90daysAgo"]) else None
+                c30 = (cur / d30 - 1) if cur is not None and d30 and abs(d30) > 1e-9 else None
+                c90 = (cur / d90 - 1) if cur is not None and d90 and abs(d90) > 1e-9 else None
+                lines.append(f"| {period} | {_ratio(cur, 2)} | {_ratio(d30, 2)} | {_ratio(d90, 2)} | {_pct(c30)} | {_pct(c90)} |")
             out.append("\n".join(lines))
     except Exception:
         pass
-    return "\n\n".join(out) if out else "Analyst estimates: N/A (unavailable)"
+    return ("\n\n".join(out) if out else "Analyst estimates: N/A (unavailable)"), fwd_eps_growth
 
 
 class FundamentalsTool(BaseTool):
@@ -259,12 +272,24 @@ class FundamentalsTool(BaseTool):
         div_yield = div_rate / price if _ok(div_rate) and _ok(price) and price else None
         upside = i.get("targetMeanPrice") / price - 1 if _ok(i.get("targetMeanPrice")) and _ok(price) and price else None
 
+        est_md, fwd_eps_growth = _estimates(t)
+        # Pre-compute prospective annual return = FCF yield + fwd EPS growth (or earnings yield if FCF <= 0).
+        tr_pe = i.get("trailingPE")
+        earn_yield = (1.0 / float(tr_pe)) if _ok(tr_pe) and float(tr_pe) > 0 else None
+        if _ok(fcf_yield) and float(fcf_yield) > 0 and fwd_eps_growth is not None:
+            prosp = f"{_pct(float(fcf_yield) + fwd_eps_growth)} (FCF yield {_pct(fcf_yield)} + fwd EPS growth {_pct(fwd_eps_growth)})"
+        elif earn_yield is not None and fwd_eps_growth is not None:
+            prosp = f"{_pct(earn_yield + fwd_eps_growth)} (earnings yield {_pct(earn_yield)} + fwd EPS growth {_pct(fwd_eps_growth)}; FCF ≤ 0)"
+        else:
+            prosp = "N/A (missing positive FCF/earnings yield or forward EPS growth)"
+
         rows = [
             ("Name / sector / industry", f"{i.get('longName') or i.get('shortName')} / {i.get('sector', 'N/A')} / {i.get('industry', 'N/A')}"),
             ("Price / market cap / EV", f"{_ratio(price, 2)} / {_money(mcap)} / {_money(i.get('enterpriseValue'))}"),
             ("P/E trailing / forward", f"{_ratio(i.get('trailingPE'))} / {_ratio(i.get('forwardPE'))}"),
             ("PEG / EV-EBITDA / P-S / P-B", f"{_ratio(i.get('trailingPegRatio') or i.get('pegRatio'), 2)} / {_ratio(i.get('enterpriseToEbitda'))} / {_ratio(i.get('priceToSalesTrailing12Months'))} / {_ratio(i.get('priceToBook'))}"),
             ("FCF (TTM) / FCF yield", f"{_money(fcf)} / {_pct(fcf_yield)}"),
+            ("Prospective return (pre-computed)", prosp),
             ("Gross / operating / net margin", f"{_pct(i.get('grossMargins'))} / {_pct(i.get('operatingMargins'))} / {_pct(i.get('profitMargins'))}"),
             ("Revenue growth (YoY qtr) / earnings growth", f"{_pct(i.get('revenueGrowth'))} / {_pct(i.get('earningsGrowth'))}"),
             ("Cash / debt / net debt", f"{_money(cash)} / {_money(debt)} / {_money(net_debt)}"),
@@ -279,6 +304,6 @@ class FundamentalsTool(BaseTool):
         snap = "\n".join(f"| {a} | {b} |" for a, b in rows)
         return (
             f"## {symbol} fundamentals\nSource: {SOURCE}, retrieved {now}. TTM figures as reported by Yahoo.\n\n"
-            f"| Metric | Value |\n|---|---|\n{snap}\n\n### Annual history\n{_annual_table(t)}\n\n### Estimates\n{_estimates(t)}"
+            f"| Metric | Value |\n|---|---|\n{snap}\n\n### Annual history\n{_annual_table(t)}\n\n### Estimates\n{est_md}"
             + (f"\n\n{_capital_section(t)}" if capital else "")
         )
