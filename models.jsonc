@@ -12,16 +12,22 @@
 //   research  same small model, more thinking (market context: news and synthesis)
 //   strong    judgement calls (fundamentals, risk, the final plan, covered calls)
 //   judge     the plain-English review of each report (see guardrails.py)
-// A model is a string ("openai/gpt-5") or an object with a reasoning effort
-// ({"model": "openai/gpt-5-mini", "reasoning_effort": "low"}). Effort is only sent to
-// OpenAI and DeepSeek; other providers ignore it. DeepSeek accepts low, high and max.
+// A model is a string ("openai/gpt-5") or an object with `reasoning_effort`
+// ({"model": "openai/gpt-5-mini", "reasoning_effort": "low"}). models.py translates
+// `reasoning_effort` for every provider:
+//   openai / azure  reasoning_effort directly (minimal, low, medium, high)
+//   deepseek        low, high, max; none/minimal -> extra_body={"thinking": {"type": "disabled"}}
+//   gemini          ThinkingConfig(thinking_level=MINIMAL/LOW/MEDIUM/HIGH, include_thoughts=False)
+//                   (or thinking_budget on Gemini 2.5); explicit `thinking_config` dict also works
+//   anthropic       none/minimal/low -> thinking off; medium/high/max -> budget_tokens 4096/8192/12288;
+//                   explicit `thinking` dict also works
 {
-  "provider": "deepseek",
+  "provider": "gemini",
 
   "tiers": {
     "events_calendar_clerk": "fast",
-    "watchlist_screener": "research",
-    "technical_analyst": "research",
+    "watchlist_screener": "fast",
+    "technical_analyst": "fast",
     "market_intelligence_analyst": "research",
     "fundamental_research_analyst": "strong",
     "risk_manager": "strong",
@@ -32,39 +38,47 @@
   },
 
   "providers": {
-    // Key: DEEPSEEK_API_KEY (the reviews and covered calls use OPENAI_API_KEY).
+    // Key: DEEPSEEK_API_KEY (covered calls use OPENAI_API_KEY).
     "deepseek": {
       "fast": {"model": "deepseek/deepseek-flash", "reasoning_effort": "low"},
       "research": {"model": "deepseek/deepseek-flash", "reasoning_effort": "high"},
       "strong": {"model": "deepseek/deepseek-v4-pro", "reasoning_effort": "high"},
-      // Plain-English reviews on DeepSeek are untested, so they stay on OpenAI.
-      "judge": "deepseek/deepseek-flash",
-      "agents": {"options_income_strategist": "openai/gpt-5"}
+      "judge": {"model": "deepseek/deepseek-flash", "reasoning_effort": "minimal"},
+      "agents": {
+        "events_calendar_clerk": {"model": "deepseek/deepseek-flash", "reasoning_effort": "minimal"},
+        "options_income_strategist": "openai/gpt-5"
+      }
     },
     // Key: OPENAI_API_KEY. The settings the crew used before DeepSeek.
     "openai": {
       "fast": {"model": "openai/gpt-5-mini", "reasoning_effort": "low"},
       "research": {"model": "openai/gpt-5-mini", "reasoning_effort": "medium"},
       "strong": {"model": "openai/gpt-5", "reasoning_effort": "medium"},
-      "judge": "openai/gpt-5-mini"
+      "judge": {"model": "openai/gpt-5-mini", "reasoning_effort": "minimal"}
     },
     // Key: ANTHROPIC_API_KEY. Install once: uv add "crewai[anthropic]"
-    // For the strongest final plan, set "portfolio_manager" to "anthropic/claude-opus-5-5" in "agents" below.
     "anthropic": {
       "fast": "anthropic/claude-haiku-5-5",
-      "research": "anthropic/claude-haiku-5-5",
-      "strong": "anthropic/claude-sonnet-5-5",
+      "research": "anthropic/claude-sonnet-5-5",
+      "strong": {"model": "anthropic/claude-opus-5-5", "reasoning_effort": "medium"},
       "judge": "anthropic/claude-haiku-5-5"
     },
     // Key: GEMINI_API_KEY (or GOOGLE_API_KEY). Install once: uv add "crewai[google-genai]"
     "gemini": {
-      "fast": "gemini/gemini-3.5-flash-lite",
-      "research": "gemini/gemini-3.8-flash",
-      "strong": "gemini/gemini-4-argon",
-      "judge": "gemini/gemini-3.5-flash-lite"
+      "fast": {"model": "gemini/gemini-4-hydrogen", "reasoning_effort": "low"},
+      "research": {"model": "gemini/gemini-3.8-flash", "reasoning_effort": "medium"},
+      "strong": {"model": "gemini/gemini-4-neon", "reasoning_effort": "medium"},
+      "judge": {"model": "gemini/gemini-4-hydrogen", "reasoning_effort": "low"}
     }
+
   },
 
+    //   "gemini": {
+    //   "fast": "gemini/gemini-3.5-flash-lite",
+    //   "research": "gemini/gemini-3.8-flash",
+    //   "strong": "gemini/gemini-4-argon",
+    //   "judge": "gemini/gemini-3.5-flash-lite"
+    // }
   // Mix providers: a model set here wins for that agent whatever "provider" says.
   // e.g. "portfolio_manager": "anthropic/claude-sonnet-5-5"
   "agents": {}
