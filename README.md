@@ -10,14 +10,14 @@ An AI portfolio advisor built with [CrewAI](https://www.crewai.com/). A team of 
 
 ## Features
 
-- **Multi-agent analysis:** eight specialized AI agents (events calendar, market context, fundamentals, watchlist screening, technical analysis, covered calls, risk management and a portfolio manager), coordinated by CrewAI.
-- **Parallel execution:** four analysis tasks run at the same time to cut run time.
-- **Free market data:** Yahoo Finance via yfinance, with retries, caching and backup sources (Finnhub for earnings dates, SEC EDGAR for financial statements).
-- **Guardrails:** input validation, a check on every report, blocked trading tools, a website allowlist (also given to the agents in their prompt) and prompt-injection screening.
-- **Resilient runs:** a report that keeps failing its check is marked degraded instead of stopping the run, and a stopped run resumes from its last checkpoint.
-- **Run reports:** time, tokens, estimated cost and check failures for every task in every run.
-- **Choose your model provider:** DeepSeek, OpenAI, Anthropic or Gemini with one setting, or mix providers per agent.
-- **Optional covered-call module:** strike, delta and expiry screening for covered-call income (off by default).
+- **Multi-agent analysis:** nine specialized AI agents (events calendar, market context, fundamentals, watchlist screening, technical analysis, Level 4 options strategy desk, optional covered calls, risk management and a portfolio manager), coordinated by CrewAI.
+- **Parallel execution:** five independent analysis tasks run at the same time to cut run time.
+- **Mobile-first Web App (PWA) & Cloud Ready:** 5-tab Next.js 16 PWA (`Plan`, `Portfolio`, `Options`, `Reports`, `Chat`) with Trade Cards, persisted Pre-Trade Checklist, **bulk import (`add` / `replace` with diff preview)**, **batch `add` / `delete`**, zero-setup local SQLite (`data/advisor.db`) or free cloud PostgreSQL (Neon), single-owner Google OAuth lockdown, and cloud-agnostic Docker/GCP Cloud Run/AWS deployment.
+- **Dedicated Level 4 Options Strategy Desk:** reusable CrewAI skill (`skills/options-strategy-desk/SKILL.md`) + full calls/puts Black-Scholes Greeks & volatility pre-fetcher (`tools/options_strategy_chain.py`) for `data/options.csv` (runs standalone or inside `crewai run`).
+- **Free market data:** Yahoo Finance via yfinance, with batched OHLCV prefetching, retries, caching, official US macro calendar (`data/macro_calendar.csv`), and backup sources (Finnhub-first news & earnings, SEC EDGAR financials, FRED credit spreads).
+- **Guardrails & consistent formatting:** input validation, deterministic checks + Python post-assembly, blocked trading tools, website allowlist, prompt-injection screening, and automatic Gemini-style action-plan formatting (`report_formatter.py`).
+- **Resilient runs & observability:** failing reports degrade cleanly instead of stopping the run, checkpoints resume stopped runs, and `observability.py` logs time, tokens, reasoning tokens, and exact cost per task.
+- **Choose your model provider:** Gemini (default), DeepSeek, OpenAI, or Anthropic with one setting (`models.jsonc` / `MODEL_PROVIDER`), or mix providers per agent.
 
 <!-- Add a screenshot of a sample action plan here, made from the example data (never your real holdings):
 ![Sample action plan](docs/sample-action-plan.png) -->
@@ -26,30 +26,32 @@ An AI portfolio advisor built with [CrewAI](https://www.crewai.com/). A team of 
 
 ## How it works
 
-A run has three stages. Every task writes a markdown report to `output/`.
+A run has three stages. Every task writes a markdown report to `output/` (and to SQLite/Postgres when triggered from the web app or `worker.py`).
 
 1. **Events calendar** runs first, because every analysis task uses its dates.
-2. **Four analysis tasks run at the same time:** market context, holdings fundamentals, watchlist screen and technicals.
-3. **Risk** waits for all four, then the **action plan** reads everything and makes the final calls.
+2. **Five analysis tasks run at the same time:** market context, holdings fundamentals, watchlist screen, technicals, and the Level 4 options strategy desk.
+3. **Risk** waits for the parallel stage, then the **action plan** reads all six core reports, makes the final calls, and is normalized by `report_formatter.py`.
 
-| Stage | Task                                            | Agent                        | Model (default provider)   | Output                        |
-| ----- | ----------------------------------------------- | ---------------------------- | -------------------------- | ----------------------------- |
-| 1     | Events calendar: earnings, dividends, macro     | Events Calendar Clerk        | DeepSeek Flash, low effort | `events_calendar.md`          |
-| 2     | Market context: regime, sector rotation, news   | Market Intelligence Analyst  | DeepSeek Flash, high       | `01_market_context.md`        |
-| 2     | Holdings fundamental review                     | Fundamental Research Analyst | DeepSeek V4 Pro, high      | `02_holdings_fundamentals.md` |
-| 2     | Watchlist screen (portfolio fit, up to 5)       | Watchlist Screener           | DeepSeek Flash, high       | `03_watchlist_screen.md`      |
-| 2     | Technicals for every holding and watchlist name | Technical Analyst            | DeepSeek Flash, high       | `04_technicals.md`            |
-| –     | Covered calls (switched off; see below)         | Options Income Strategist    | gpt-5                      | `05_covered_calls.md`         |
-| 3     | Risk: weights, beta, correlation, bias check    | Risk Manager                 | DeepSeek V4 Pro, high      | `06_risk.md`                  |
-| 3     | Final action plan                               | Portfolio Manager            | DeepSeek V4 Pro, high      | `07_action_plan.md`           |
+| Stage | Task                                            | Agent                        | Model (`gemini` default / `deepseek`)          | Output                        |
+| ----- | ----------------------------------------------- | ---------------------------- | ---------------------------------------------- | ----------------------------- |
+| 1     | Events calendar: earnings, dividends, macro     | Events Calendar Clerk        | `gemini-4-hydrogen` (low) / `deepseek-flash` (off) | `events_calendar.md`          |
+| 2     | Market context: regime, sector rotation, news   | Market Intelligence Analyst  | `gemini-3.8-flash` (med) / `deepseek-flash` (low)  | `01_market_context.md`        |
+| 2     | Holdings fundamental review                     | Fundamental Research Analyst | `gemini-4-neon` (med) / `deepseek-v4-pro` (low)    | `02_holdings_fundamentals.md` |
+| 2     | Watchlist screen (portfolio fit, ranked)        | Watchlist Screener           | `gemini-4-hydrogen` (low) / `deepseek-flash` (low) | `03_watchlist_screen.md`      |
+| 2     | Technicals for every holding and watchlist name | Technical Analyst            | `gemini-4-hydrogen` (low) / `deepseek-flash` (low) | `04_technicals.md`            |
+| 2     | Level 4 Options Strategy Desk (`options.csv`)   | Options Strategy Desk Director | `gemini-4-neon` (med) / `deepseek-v4-pro` (high) | `08_options_strategies.md`    |
+| –     | Covered calls (switched off; see below)         | Options Income Strategist    | strong tier                                    | `05_covered_calls.md`         |
+| 3     | Risk: weights, beta, correlation, bias check    | Risk Manager                 | `gemini-4-neon` (med) / `deepseek-v4-pro` (low)    | `06_risk.md`                  |
+| 3     | Final action plan                               | Portfolio Manager            | `gemini-4-neon` (med) / `deepseek-v4-pro` (high)   | `07_action_plan.md`           |
 
-Models come from `models.jsonc`; see [Choosing models](#choosing-models) to use OpenAI, Claude or Gemini instead.
+Models come from `models.jsonc`; see [Choosing models](#choosing-models) to switch between Gemini, DeepSeek, OpenAI, or Anthropic (`uv run python models.py use deepseek`).
 
-Tasks marked `"async_execution": true` in `crew.jsonc` are the ones that run in parallel. Each report has a length cap, so later tasks read less. Market context has a research budget (at most 6 searches and 3 page reads).
+Tasks marked `"async_execution": true` in `crew.jsonc` run in parallel. Each report has a length cap, and `hooks.py` enforces hard per-task search/scrape budgets and output truncation.
 
-**Covered calls** are switched off. `python3 scripts/toggle_covered_calls.py on` turns them back on (and `off` again); the task then runs after the parallel stage. The script edits `crew.jsonc` and the events and action-plan text in `task_profiles.yaml`.
+- **Options Strategy Desk** is enabled in `crew.jsonc` (and also runs standalone via `uv run python options_strategist.py`). Toggle it in `crewai run` anytime with `uv run python scripts/toggle_options_strategist.py off|on`.
+- **Covered calls** are switched off by default. `python3 scripts/toggle_covered_calls.py on` turns them back on (and `off` again).
 
-Report files are named with the run date, e.g. `20261027_01_market_context.md`, so each day's reports sit side by side. A full log of every run goes to `output/crew_run.log`.
+Report files are named with the run date, e.g. `20261207_07_action_plan.md`, so each day's reports sit side by side. A full log of every run goes to `output/crew_run.log`.
 
 For how CrewAI loads and runs the agents, how data flows between tasks, and why each setting has its value, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -59,15 +61,32 @@ For how CrewAI loads and runs the agents, how data flows between tasks, and why 
 
 ```
 crewai_agentic_portfolio_advisor/
-├── crew.jsonc              # crew settings, inputs, risk limits, and all 8 tasks
-├── models.jsonc            # model provider and the model for each agent
-├── chat/                   # always-running stock chat: agent (server.py) + CopilotKit page (web/)
-├── models.py               # reads models.jsonc; `uv run python models.py` shows the choice
-├── agents/                 # one file per agent: role, tools, limits
-├── agent_profiles.yaml       # goal and backstory of every agent, in one file
-├── agent_profiles.py       # reads agent_profiles.yaml at run start
-├── task_profiles.yaml        # description and expected output of every task, in one file
-├── task_profiles.py        # reads task_profiles.yaml at run start
+├── crew.jsonc              # crew settings, inputs, risk limits, and tasks
+├── models.jsonc            # model provider and per-agent tier/reasoning overrides
+├── models.py               # reads models.jsonc; `uv run python models.py` shows active config
+├── start_web.sh            # one-command local launcher for the mobile-first PWA + FastAPI backend
+├── worker.py               # cloud-agnostic batch worker (local subprocess, GCP Cloud Run Job, AWS ECS)
+├── api/
+│   ├── server.py           # unified FastAPI backend: CRUD, bulk import, batch ops, runs & Live Chat
+│   └── launcher.py         # pluggable RUN_BACKEND dispatcher (local | cloud_run_job | aws_ecs | inline)
+├── db/
+│   ├── engine.py           # SQLAlchemy 2.0: local SQLite default (data/advisor.db) or cloud Postgres
+│   ├── models.py           # ORM tables for holdings, watchlist, options, cash, runs, reports, checklists
+│   ├── repository.py       # CRUD, bulk import (add/replace + dry-run diff), batch ops & CSV export
+│   └── seed.py             # idempotent seeder migrating data/*.csv & output/runs/ into the DB
+├── chat/
+│   ├── server.py           # Live Stock Chat CrewAI Flow (AG-UI / CopilotKit)
+│   └── web/                # 5-tab mobile-first Next.js 16 PWA + single-owner Google OAuth lockdown
+├── deploy/
+│   ├── gcp_deploy.sh       # one-script Google Cloud Run deployment (Services + Job + Secret Manager)
+│   └── DEPLOY.md           # setup guide for local, Neon Free Postgres, Google OAuth, GCP & AWS
+├── Dockerfile.api          # unified Python image for advisor-api and advisor-worker
+├── docker-compose.yml      # local Docker stack (advisor-api + advisor-web + SQLite volume)
+├── agents/                 # one JSONC file per agent: role, tools, skills, limits
+├── agent_profiles.yaml     # goal and backstory of every agent, in one file
+├── task_profiles.yaml      # description and expected output of every task, in one file
+├── skills/
+│   └── options-strategy-desk/SKILL.md  # reusable institutional Level 4 options playbook
 ├── docs/
 │   ├── ARCHITECTURE.md     # how the crew runs inside CrewAI, with diagrams
 │   └── OPTIMIZATION.md     # tool & token optimization log, benchmarks and tuning knobs
@@ -75,34 +94,35 @@ crewai_agentic_portfolio_advisor/
 │   ├── events_calendar.py
 │   ├── fundamentals.py
 │   ├── options_chain.py
+│   ├── options_strategy_chain.py  # full calls+puts Greeks, IV/HV, skew, term structure & pre-fetcher
 │   ├── peer_multiples.py   # batch peer valuation multiples (up to 30 tickers in 1 call)
 │   ├── portfolio_analytics.py
 │   ├── price_indicators.py
-│   └── web_reader.py       # trafilatura HTML-to-Markdown article reader (replaces ScrapeWebsiteTool)
-├── guardrails.py           # input check, one combined check per task, degrade-instead-of-stop
+│   └── web_reader.py       # trafilatura HTML-to-Markdown article reader
+├── guardrails.py           # input validation, combined task checks, post-assembly & degrade fallback
 ├── data_snapshot.py        # fetches all market data once at run start
-├── market_internals.py     # breadth, credit spreads (FRED), relative leadership for the market briefing
-├── track_record.py         # scores past plans and watchlist scores vs SPY, fed back into the next run
-├── market_data.py          # retries, short-lived cache, backup sources (Finnhub, SEC EDGAR)
-├── observability.py        # run reports in output/runs/
+├── market_internals.py     # breadth, credit spreads (FRED), relative leadership
+├── track_record.py         # scores past plans and watchlist scores vs SPY
+├── market_data.py          # batched OHLCV prefetch, retries, disk cache, Finnhub/EDGAR backups
+├── observability.py        # run reports in output/runs/ & live worker progress snapshots
 ├── options_strategist.py   # standalone Level 4 Options Strategy Desk runner (reads data/options.csv)
-├── report_formatter.py     # consistent Gemini-style formatting, At-a-Glance callout, and HTML export for action plans
-├── skills/
-│   └── options-strategy-desk/SKILL.md  # reusable institutional Level 4 options playbook
-├── ui/app.py               # report viewer (uv run streamlit run ui/app.py)
-├── hooks.py                # blocks trading tools, limits websites, flags prompt injection
+├── report_formatter.py     # canonical Gemini-style action-plan normalizer & standalone HTML export
+├── ui/
+│   ├── app.py              # local Streamlit viewer (Trade Cards, checklist, spotlight, HTML export)
+│   └── styling.py          # render-time Streamlit color badges & cross-tab highlights
+├── hooks.py                # blocks trading tools, allowlists websites, enforces budgets & truncation
 ├── data/
-│   ├── macro_calendar.csv      # official US Fed/BLS/BEA macro release schedule (Dec 2026–2027)
+│   ├── macro_calendar.csv  # official US Fed/BLS/BEA macro release schedule (Dec 2026–2027)
 │   ├── portfolio.example.csv
 │   ├── watchlist.example.csv
+│   ├── options.example.csv
 │   └── cash.example.csv
 ├── scripts/
-│   ├── deepseek_flash.py   # standalone DeepSeek test script (not used by the crew)
-│   ├── toggle_covered_calls.py  # switch the covered call task off/on
+│   ├── toggle_options_strategist.py  # switch options_strategy_task on/off in crew.jsonc
+│   ├── toggle_covered_calls.py       # switch covered_call_task off/on
 │   ├── resume_run.py       # resume a failed run from its last checkpoint
 │   ├── run_task.py         # run one task, optionally with another model
-│   ├── premarket_snapshot.py  # pre-market prices and levels for a watchlist (for a daily report)
-│   └── optimize_crew.py    # applied the parallel order, models and length caps (kept for reference)
+│   └── premarket_snapshot.py  # pre-market prices and levels for a watchlist
 ├── LICENSE                 # MIT
 ├── requirements.txt
 └── README.md
@@ -154,10 +174,10 @@ uv sync
 Create a `.env` file in the project folder. `crewai run` loads it automatically.
 
 ```bash
-DEEPSEEK_API_KEY=sk-...         # agents use DeepSeek models (the default provider)
-OPENAI_API_KEY=sk-...           # plain-English checks (gpt-5-mini) and covered calls (gpt-5)
+GEMINI_API_KEY=...              # default provider (Gemini 4) and plain-English review judge
+DEEPSEEK_API_KEY=sk-...         # economical provider (~$0.15-$0.19 off-peak per full run)
+# OPENAI_API_KEY=sk-...         # only for the openai provider
 # ANTHROPIC_API_KEY=sk-ant-...  # only for the anthropic provider
-# GEMINI_API_KEY=...            # only for the gemini provider
 # MODEL_PROVIDER=openai         # optional: use another provider from models.jsonc
 SERPER_API_KEY=...              # web search, from https://serper.dev
 FINNHUB_API_KEY=...             # optional backup for earnings dates (free key at https://finnhub.io)
@@ -242,16 +262,31 @@ It works like a full run (data snapshot, checks, saved report, run report) but r
 
 ---
 
-## View the reports
+## Mobile-first Web App (PWA) & Cloud Deployment
 
-A small local web app shows every run's reports in your browser. **It opens by itself when a run ends**: the run starts the viewer in the background if it isn't running and opens http://localhost:8501 on the new run. The viewer keeps running afterwards; stop it with `pkill -f "streamlit run ui/app.py"`. Set `REPORT_VIEWER=off` in `.env` to skip this. To open it by hand:
+Manage your holdings, watchlist, cash, options tickers, risk limits, and runs from your phone or browser — no CSV editing or CLI required:
+
+```bash
+./start_web.sh
+```
+
+- **Local access:** Open `http://localhost:3000` on your Mac, or `http://<your-mac-ip>:3000` on your phone (same Wi-Fi). On first start, `db/seed.py` automatically creates `data/advisor.db` (zero-setup SQLite) and imports your existing `data/*.csv`, `data/track_record/`, and recent `output/runs/` reports.
+- **5 mobile-friendly tabs:** **Plan** (Breach/Catalyst banners, Trade Cards, persisted Pre-Trade Checklist, live run stepper, 1-tap Apply Watchlist Removals), **Portfolio** (Holdings, Watchlist, Cash & Risk Settings), **Options** (Level 4 Options Desk), **Reports** (cross-tab Symbol Spotlight, Run History & HTML Briefing download), and **Chat** (Live Stock Chat).
+- **Bulk Import & Batch Operations:** Every list (Holdings, Watchlist, Options) supports **Bulk Import (`Add / Merge` or `Replace All` with live diff preview)** from CSV file upload or pasted text, **multi-select Batch Delete**, **Copy to Options Desk**, and **CSV Export**.
+- **Cloud-agnostic deployment ("Locked Down to You Only"):** Point `DATABASE_URL` to free **Neon PostgreSQL**, enable Google OAuth allowlist lockdown (`AUTH_MODE=google`, `ALLOWED_EMAILS=you@gmail.com`), and deploy to **Google Cloud Run** (`deploy/gcp_deploy.sh`) or **AWS (ECS Fargate + App Runner / Vercel)** — see [deploy/DEPLOY.md](deploy/DEPLOY.md) for the full guide.
+
+---
+
+## View the reports (local Streamlit viewer)
+
+A local Streamlit report viewer (`ui/app.py`) also displays every run's reports with color-coded badges, green ticker pills vs. blue date pills, Trade Cards, clickable Pre-Trade Checklists, actionable-only toggles, cross-tab Symbol Spotlight, an **Options desk** tab, and one-click HTML briefing export. **It opens by itself when `crewai run` ends** (`REPORT_VIEWER=off` skips this):
 
 ```bash
 uv run streamlit run ui/app.py   # opens http://localhost:8501
 ```
 
-- **Runs**, newest first, with status and cost, in the sidebar.
-- **Each report in its own tab:** the action plan first, then risk, technicals, holdings, watchlist, market, events and the raw data snapshot. Degraded reports are marked with ⚠️ and show what failed.
+- **Runs**, newest first, with status and cost, in the sidebar (plus a **Symbol Spotlight** filter across every tab).
+- **Each report in its own tab:** action plan, risk, technicals, holdings, watchlist, market, events, options desk, and the raw data snapshot. Degraded reports are marked with ⚠️ and show what failed.
 - **Run report tab:** cost and tokens per task, the full run summary, and any rejected reports with the reasons they failed.
 
 It's read-only and only accepts connections from your own computer (`.streamlit/config.toml`), because the reports describe your holdings. Press **Refresh** after a new run.
@@ -277,7 +312,7 @@ uv run python options_strategist.py                           # run standalone o
 uv run python options_strategist.py --symbols AAPL,MSFT,COPX  # ad-hoc ticker list
 uv run python options_strategist.py --provider deepseek       # override model provider
 uv run python options_strategist.py --dry-run                 # inspect pre-fetched Greeks & vol dossier (0 LLM tokens)
-uv run python scripts/toggle_options_strategist.py on         # optionally include in `crewai run` (off by default)
+uv run python scripts/toggle_options_strategist.py off        # disable in `crewai run` (enabled by default; standalone always works)
 ```
 
 Reports are saved to `output/{YYYYMMDD}_08_options_strategies.md` and `output/runs/<timestamp>/` and appear under the **Options desk** tab in `ui/app.py`.
