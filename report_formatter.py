@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from datetime import date
 import html
 import re
 import sys
@@ -871,27 +872,257 @@ def format_action_plan(text: str, *, report_date: Optional[str] = None) -> str:
     return "\n\n".join(chunks) + "\n"
 
 
+def _parse_iso_date(text: str) -> Optional[date]:
+    m = _ISO_DATE_RE.search(text or "")
+    if not m:
+        return None
+    try:
+        return date.fromisoformat(m.group(1))
+    except ValueError:
+        return None
+
+
+def parse_action_plan(md_text: str, *, report_date: Optional[str] = None) -> dict:
+    """Parse any action plan (raw or formatted) into a structured dict for UI cards/filters/HTML."""
+    formatted = format_action_plan(md_text, report_date=report_date)
+    rest = formatted
+    degraded_banner = ""
+    m_comment = re.match(r"^(<!--.*?-->\s*)", rest, flags=re.S)
+    if m_comment:
+        rest = rest[m_comment.end() :]
+    if rest.lstrip().startswith(f"> **{DEGRADED_MARKER}**"):
+        degraded_banner, _, rest = rest.lstrip().partition("\n\n")
+
+    body, _ = _strip_trailing_hr_and_disclaimer(rest)
+    preamble, raw_sections = _split_sections(body)
+    title_raw = next((ln.strip() for ln in preamble.splitlines() if ln.strip().startswith("# ")), "# Portfolio Action Plan")
+    title = title_raw.lstrip("# ").strip()
+    rep_date_str = report_date or ((_ISO_DATE_RE.search(title).group(1)) if _ISO_DATE_RE.search(title) else "")
+    ref_date = _parse_iso_date(rep_date_str) or date.today()
+
+    at_a_glance_lines: list[str] = []
+    risk_alert = ""
+    data_warnings: list[str] = []
+    next_review = ""
+    for ln in preamble.splitlines():
+        s = ln.strip()
+        if s.startswith("> - "):
+            item = s[4:].strip()
+            at_a_glance_lines.append(item)
+            if item.startswith("**Risk & Limit Alerts:**"):
+                risk_alert = item.split(":**", 1)[1].strip()
+            elif item.startswith("**Data Warnings:**"):
+                dw = item.split(":**", 1)[1].strip()
+                if not dw.lower().startswith("none"):
+                    data_warnings = [p.strip() for p in dw.split(" · ") if p.strip()]
+            elif item.startswith("**Next Review:**"):
+                next_review = item.split(":**", 1)[1].strip()
+
+    top_actions: list[dict[str, str]] = []
+    holdings_rows: list[dict] = []
+    watchlist_rows: list[dict] = []
+    watchlist_keep_watching = ""
+    events_rows: list[dict] = []
+    checklist_items: list[str] = []
+    sections: list[dict] = []
+
+    for raw_head, sec_body in raw_sections:
+        num, canon_title, suffix = _classify_section(raw_head)
+        cleaned = _clean_section_edges(sec_body)
+        sections.append({"num": num, "heading": raw_head.strip(), "title": canon_title, "suffix": suffix, "body": cleaned})
+
+        if num == 2:
+            _, rows, _, _ = _parse_first_table(cleaned)
+            for idx, r in enumerate(rows, 1):
+                sym = _clean_symbol(_col(r, "symbol/ticker"))
+                act = _strip_md(_col(r, "action"))
+                if not sym and not act:
+                    continue
+                top_actions.append({
+                    "priority": _strip_md(_col(r, "priority")) or str(idx),
+                    "symbol": sym,
+                    "action": act,
+                    "size": _col(r, "size") or "—",
+                    "level": _col(r, "price/level") or "—",
+                    "stop": _col(r, "stop") or "—",
+                    "rationale": _col(r, "rationale/reason") or "",
+                    "conviction": _strip_md(_col(r, "conviction"))[:1].upper() or "—",
+                })
+        elif num == 3:
+            _, rows, _, _ = _parse_first_table(cleaned)
+            for r in rows:
+                sym = _clean_symbol(_col(r, "symbol/ticker"))
+                if not sym:
+                    continue
+                dec = _col(r, "decision") or "—"
+                dec_low = _strip_md(dec).lower()
+                is_actionable = any(w in dec_low for w in ("exit", "trim", "add", "buy", "sell", "remove"))
+                holdings_rows.append({
+                    "symbol": sym,
+                    "weight": _col(r, "weight") or "—",
+                    "thesis": _col(r, "thesis") or "—",
+                    "technical": _col(r, "technical") or "—",
+                    "decision": dec,
+                    "is_actionable": is_actionable,
+                })
+        elif num == 4:
+            _, rows, _, end = _parse_first_table(cleaned)
+            for r in rows:
+                sym = _clean_symbol(_col(r, "symbol/ticker"))
+                if not sym:
+                    continue
+                verdict = _strip_md(_col(r, "verdict"))
+                v_low = verdict.lower()
+                is_actionable = ("buy" in v_low) or ("remove" in v_low)
+                watchlist_rows.append({
+                    "symbol": sym,
+                    "verdict": verdict,
+                    "entry": _col(r, "entry/level") or "—",
+                    "trigger": _col(r, "trigger/action/rationale") or "—",
+                    "is_actionable": is_actionable,
+                })
+            if end >= 0:
+                tail = _clean_section_edges("\n".join(cleaned.splitlines()[end:]))
+                for ln in tail.splitlines():
+                    if "keep watching" in ln.lower():
+                        watchlist_keep_watching = ln.strip()
+                        break
+        elif num == 6:
+            _, rows, _, _ = _parse_first_table(cleaned)
+            for r in rows:
+                d_raw = _col(r, "date") or "—"
+                ev_raw = _col(r, "event/symbol") or "—"
+                aff_raw = _col(r, "affected")
+                act_raw = _col(r, "planned/action") or "—"
+                ev_date = _parse_iso_date(d_raw)
+                days_away = (ev_date - ref_date).days if ev_date is not None else None
+                combined_low = f"{ev_raw} {act_raw}".lower()
+                is_key = any(k in combined_low for k in ("fomc", "cpi", "ppi", "jobs", "employment", "nfp", "pce", "earning", "amc", "bmo", "opex"))
+                is_overlap = ("overlap" in combined_low) or (
+                    ("fomc" in combined_low or "cpi" in combined_low) and ("amc" in combined_low or "earning" in combined_low)
+                )
+                events_rows.append({
+                    "date": d_raw,
+                    "event": ev_raw,
+                    "affected": aff_raw,
+                    "action": act_raw,
+                    "days_away": days_away,
+                    "is_overlap": is_overlap,
+                    "is_key_catalyst": is_key,
+                })
+        elif num == 8:
+            for ln in cleaned.splitlines():
+                m = re.match(r"^\s*[-*]\s+\[[ xX]\]\s+(.+)$", ln)
+                if m:
+                    checklist_items.append(m.group(1).strip())
+                elif re.match(r"^\s*\d+[.)]\s+(.+)$", ln):
+                    checklist_items.append(re.sub(r"^\s*\d+[.)]\s+", "", ln).strip())
+
+    return {
+        "formatted_md": formatted,
+        "degraded_banner": degraded_banner,
+        "title": title,
+        "report_date": rep_date_str,
+        "at_a_glance_lines": at_a_glance_lines,
+        "risk_alert": risk_alert,
+        "data_warnings": data_warnings,
+        "next_review": next_review,
+        "top_actions": top_actions,
+        "holdings_rows": holdings_rows,
+        "watchlist_rows": watchlist_rows,
+        "watchlist_keep_watching": watchlist_keep_watching,
+        "events_rows": events_rows,
+        "checklist_items": checklist_items,
+        "sections": sections,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Optional standalone HTML briefing export (stdlib-only, offline, print-ready)
 # ---------------------------------------------------------------------------
+def _action_html_badge(action_text: str) -> str:
+    clean = _strip_md(action_text)
+    low = clean.lower()
+    if "exit" in low or "sell all" in low or "remove" in low:
+        cls = "badge red"
+    elif "trim" in low or "reduce" in low or "sell" in low:
+        cls = "badge orange"
+    elif "buy" in low or "add" in low:
+        cls = "badge green"
+    else:
+        cls = "badge gray"
+    return f'<span class="{cls}">{html.escape(clean.upper())}</span>'
+
+
+def _conviction_html_badge(conv: str) -> str:
+    c = _strip_md(conv).upper()[:1]
+    if c == "H":
+        return '<span class="badge violet">HIGH</span>'
+    if c == "M":
+        return '<span class="badge blue">MED</span>'
+    if c == "L":
+        return '<span class="badge gray">LOW</span>'
+    return f'<span class="badge gray">{html.escape(conv)}</span>'
+
+
 def _inline_md_to_html(text: str) -> str:
     s = html.escape(text)
     # Links [label](url)
     s = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r'<a href="\2" target="_blank" rel="noopener">\1</a>', s)
-    # Code pills
-    s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+    # Action badges emitted by format_action_plan
+    s = re.sub(r"🔴\s*\*\*([^*]+)\*\*", lambda m: _action_html_badge(m.group(1)), s)
+    s = re.sub(r"🟠\s*\*\*([^*]+)\*\*", lambda m: _action_html_badge(m.group(1)), s)
+    s = re.sub(r"🟢\s*\*\*([^*]+)\*\*", lambda m: _action_html_badge(m.group(1)), s)
+    s = re.sub(r"❌\s*\*\*([^*]+)\*\*", lambda m: _action_html_badge(m.group(1)), s)
+    s = re.sub(r"⚪\s*\*\*([^*]+)\*\*", lambda m: _action_html_badge(m.group(1)), s)
+    # Code pills: ISO dates in blue, tickers in green
+    def _code_pill(m: re.Match) -> str:
+        val = m.group(1)
+        if re.fullmatch(r"20\d{2}-\d{2}-\d{2}(?:[–—-](?:20\d{2}-)?\d{2}(?:-\d{2})?)?", val):
+            return f'<code class="pill-date">{val}</code>'
+        return f'<code class="pill-ticker">{val}</code>'
+    s = re.sub(r"`([^`]+)`", _code_pill, s)
     # Bold + italic
     s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
     s = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<em>\1</em>", s)
+    # Inline breach/weakening emphasis
+    s = re.sub(r"\b(Weakening)\b", r'<span class="txt-orange">\1</span>', s)
+    s = re.sub(r"\b(Broken|BREACH|breaches?)\b", r'<span class="txt-red">\1</span>', s)
     return s
 
 
+def _render_trade_cards_html(actions: list[dict[str, str]]) -> str:
+    if not actions:
+        return ""
+    cards = ['<div class="trade-grid">']
+    for a in actions:
+        cards.append(
+            '<div class="trade-card">'
+            f'<div class="tc-head"><span class="tc-prio">#{html.escape(a["priority"])}</span>'
+            f'<code class="pill-ticker tc-sym">{html.escape(a["symbol"])}</code>'
+            f'{_action_html_badge(a["action"])}'
+            f'<span class="tc-conv">{_conviction_html_badge(a["conviction"])}</span></div>'
+            '<div class="tc-metrics">'
+            f'<div><span class="tc-lbl">Size</span><div class="tc-val">{_inline_md_to_html(a["size"])}</div></div>'
+            f'<div><span class="tc-lbl">Level</span><div class="tc-val">{_inline_md_to_html(a["level"])}</div></div>'
+            f'<div><span class="tc-lbl">Stop</span><div class="tc-val">{_inline_md_to_html(a["stop"])}</div></div>'
+            '</div>'
+            f'<p class="tc-why">{_inline_md_to_html(a["rationale"])}</p>'
+            '</div>'
+        )
+    cards.append("</div>")
+    return "".join(cards)
+
+
 def render_action_plan_html(md_text: str, *, title: Optional[str] = None) -> str:
-    """Render a formatted action plan Markdown document as a self-contained HTML briefing."""
-    lines = md_text.splitlines()
-    page_title = title or "Portfolio Action Plan"
+    """Render any action plan Markdown document as a self-contained, color-coded HTML briefing."""
+    parsed = parse_action_plan(md_text)
+    lines = parsed["formatted_md"].splitlines()
+    page_title = title or parsed["title"] or "Portfolio Action Plan"
     nav_items: list[tuple[str, str]] = []
     body_html: list[str] = []
+    in_section_2 = False
+    cards_inserted = False
 
     i = 0
     while i < len(lines):
@@ -914,6 +1145,10 @@ def render_action_plan_html(md_text: str, *, title: Optional[str] = None) -> str
             slug = re.sub(r"[^a-z0-9]+", "-", h_text.lower()).strip("-")
             nav_items.append((slug, h_text))
             body_html.append(f'<h2 id="{slug}">{_inline_md_to_html(h_text)}</h2>')
+            in_section_2 = h_text.startswith("2.")
+            if in_section_2 and parsed["top_actions"] and not cards_inserted:
+                body_html.append(_render_trade_cards_html(parsed["top_actions"]))
+                cards_inserted = True
             i += 1
             continue
         # Blockquote (At a Glance or DEGRADED banner)
@@ -951,6 +1186,7 @@ def render_action_plan_html(md_text: str, *, title: Optional[str] = None) -> str
             headers = _cells(lines[i])
             seps = _cells(lines[i + 1])
             aligns = ["right" if c.endswith(":") and not c.startswith(":") else "left" for c in seps]
+            conv_col = next((idx for idx, h in enumerate(headers) if "conviction" in h.lower()), -1)
             i += 2
             tbl = ['<div class="table-wrap"><table><thead><tr>']
             for idx, h in enumerate(headers):
@@ -962,11 +1198,15 @@ def render_action_plan_html(md_text: str, *, title: Optional[str] = None) -> str
                 tbl.append("<tr>")
                 for idx, v in enumerate(vals):
                     al = aligns[idx] if idx < len(aligns) else "left"
-                    tbl.append(f'<td style="text-align:{al}">{_inline_md_to_html(v)}</td>')
+                    cell_html = _conviction_html_badge(v) if idx == conv_col else _inline_md_to_html(v)
+                    tbl.append(f'<td style="text-align:{al}">{cell_html}</td>')
                 tbl.append("</tr>")
                 i += 1
             tbl.append("</tbody></table></div>")
-            body_html.append("".join(tbl))
+            if in_section_2 and cards_inserted:
+                body_html.append("<details class=\"tbl-fold\"><summary>Full Top Actions Table</summary>" + "".join(tbl) + "</details>")
+            else:
+                body_html.append("".join(tbl))
             continue
         # Checklist or bullet list
         if re.match(r"^[-*]\s+", s):
@@ -1006,14 +1246,18 @@ def render_action_plan_html(md_text: str, *, title: Optional[str] = None) -> str
   :root {{
     --bg: #ffffff; --fg: #111827; --muted: #4b5563; --border: #e5e7eb;
     --card: #f8fafc; --glance-bg: #eff6ff; --glance-border: #2563eb;
-    --warn-bg: #fef2f2; --warn-border: #dc2626; --code-bg: #f1f5f9; --code-fg: #0f172a;
+    --warn-bg: #fef2f2; --warn-border: #dc2626;
+    --ticker-bg: #ecfdf5; --ticker-fg: #047857;
+    --date-bg: #eff6ff; --date-fg: #1d4ed8;
     --row-alt: #f9fafb; --th-bg: #f3f4f6;
   }}
   @media (prefers-color-scheme: dark) {{
     :root {{
       --bg: #0b1120; --fg: #e5e7eb; --muted: #9ca3af; --border: #1f2937;
       --card: #111827; --glance-bg: #0f1f3d; --glance-border: #3b82f6;
-      --warn-bg: #2a1215; --warn-border: #ef4444; --code-bg: #1e293b; --code-fg: #e2e8f0;
+      --warn-bg: #2a1215; --warn-border: #ef4444;
+      --ticker-bg: #064e3b; --ticker-fg: #6ee7b7;
+      --date-bg: #1e3a8a; --date-fg: #93c5fd;
       --row-alt: #111827; --th-bg: #1f2937;
     }}
   }}
@@ -1024,18 +1268,51 @@ def render_action_plan_html(md_text: str, *, title: Optional[str] = None) -> str
              padding: 0.6rem 1.25rem; display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; font-size: 0.85rem; }}
   nav.toc a {{ color: var(--muted); text-decoration: none; font-weight: 500; }}
   nav.toc a:hover {{ color: var(--glance-border); text-decoration: underline; }}
-  main {{ max-width: 1120px; margin: 0 auto; padding: 1.5rem 1.5rem 3rem; }}
+  main {{ max-width: 1140px; margin: 0 auto; padding: 1.5rem 1.5rem 3rem; }}
   h1 {{ font-size: 1.75rem; margin: 0 0 1rem; letter-spacing: -0.02em; }}
   h2 {{ font-size: 1.25rem; margin: 1.75rem 0 0.75rem; scroll-margin-top: 3.5rem; }}
   hr {{ border: 0; border-top: 1px solid var(--border); margin: 1.5rem 0; }}
-  code {{ background: var(--code-bg); color: var(--code-fg); padding: 0.12rem 0.38rem;
-          border-radius: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; }}
+  code.pill-ticker {{ background: var(--ticker-bg); color: var(--ticker-fg); padding: 0.12rem 0.42rem;
+                      border-radius: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; font-weight: 600; }}
+  code.pill-date {{ background: var(--date-bg); color: var(--date-fg); padding: 0.12rem 0.42rem;
+                    border-radius: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.86em; font-weight: 600; }}
+  .badge {{ display: inline-block; padding: 0.12rem 0.48rem; border-radius: 999px; font-size: 0.75rem;
+            font-weight: 700; letter-spacing: 0.03em; white-space: nowrap; }}
+  .badge.red {{ background: #fee2e2; color: #b91c1c; }}
+  .badge.orange {{ background: #ffedd5; color: #c2410c; }}
+  .badge.green {{ background: #dcfce7; color: #15803d; }}
+  .badge.blue {{ background: #dbeafe; color: #1d4ed8; }}
+  .badge.violet {{ background: #ede9fe; color: #6d28d9; }}
+  .badge.gray {{ background: #f3f4f6; color: #374151; }}
+  @media (prefers-color-scheme: dark) {{
+    .badge.red {{ background: #7f1d1d; color: #fecaca; }}
+    .badge.orange {{ background: #7c2d12; color: #fed7aa; }}
+    .badge.green {{ background: #14532d; color: #bbf7d0; }}
+    .badge.blue {{ background: #1e3a8a; color: #bfdbfe; }}
+    .badge.violet {{ background: #4c1d95; color: #ddd6fe; }}
+    .badge.gray {{ background: #374151; color: #e5e7eb; }}
+  }}
+  .txt-red {{ color: #dc2626; font-weight: 600; }}
+  .txt-orange {{ color: #d97706; font-weight: 600; }}
   .callout {{ border-left: 4px solid var(--glance-border); background: var(--glance-bg);
               padding: 0.9rem 1.1rem; border-radius: 8px; margin: 1rem 0 1.4rem; }}
   .callout.degraded {{ border-left-color: var(--warn-border); background: var(--warn-bg); }}
   .callout h3 {{ margin: 0 0 0.5rem; font-size: 1.05rem; }}
   .callout ul {{ margin: 0.25rem 0 0; padding-left: 1.25rem; }}
   .callout li {{ margin: 0.3rem 0; }}
+  .trade-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 0.9rem; margin: 0.75rem 0 1rem; }}
+  .trade-card {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 0.9rem 1rem; }}
+  .tc-head {{ display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.65rem; flex-wrap: wrap; }}
+  .tc-prio {{ color: var(--muted); font-weight: 700; font-size: 0.85rem; }}
+  .tc-sym {{ font-size: 1rem; }}
+  .tc-conv {{ margin-left: auto; }}
+  .tc-metrics {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin-bottom: 0.65rem;
+                 padding: 0.5rem 0.6rem; background: var(--bg); border: 1px solid var(--border); border-radius: 7px; }}
+  .tc-lbl {{ font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }}
+  .tc-val {{ font-size: 0.85rem; font-weight: 600; margin-top: 0.1rem; }}
+  .tc-why {{ margin: 0; font-size: 0.88rem; color: var(--muted); }}
+  details.tbl-fold {{ margin-top: 0.5rem; }}
+  details.tbl-fold summary {{ cursor: pointer; font-size: 0.88rem; color: var(--muted); font-weight: 600; }}
   .table-wrap {{ overflow-x: auto; margin: 0.75rem 0; border: 1px solid var(--border); border-radius: 8px; }}
   table {{ width: 100%; border-collapse: collapse; font-size: 0.92rem; }}
   th, td {{ padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: top; }}
@@ -1046,6 +1323,7 @@ def render_action_plan_html(md_text: str, *, title: Optional[str] = None) -> str
   ul.checklist {{ list-style: none; padding-left: 0.2rem; }}
   ul.checklist li label {{ display: flex; gap: 0.55rem; align-items: flex-start; cursor: pointer; }}
   ul.checklist input[type="checkbox"] {{ margin-top: 0.3rem; transform: scale(1.1); }}
+  ul.checklist input[type="checkbox"]:checked + span {{ text-decoration: line-through; opacity: 0.6; }}
   @media print {{ nav.toc {{ display: none; }} main {{ max-width: none; padding: 0; }} }}
 </style>
 </head>
