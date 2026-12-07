@@ -359,7 +359,23 @@ def validate_inputs(inputs: dict) -> dict:
         raise ValueError(f"Model provider '{models.provider()}': " + "; ".join(missing)
                          + ". Add the key to .env, or pick another provider (uv run python models.py).")
 
-    holdings = _read_csv(inputs.get("portfolio_file", "data/portfolio.csv"), {"symbol", "shares", "avg_cost"})
+    # Support inline structured inputs (from worker.py / DB) while keeping local CSV fallback.
+    if isinstance(inputs.get("portfolio_rows"), list):
+        holdings = [
+            {
+                "symbol": str(r.get("symbol", "")).strip().upper(),
+                "shares": str(r.get("shares", "")),
+                "avg_cost": str(r.get("avg_cost", "")),
+                "sector": str(r.get("sector", "") or ""),
+                "option_type": str(r.get("option_type", "") or ""),
+                "strike": "" if r.get("strike") is None else str(r.get("strike")),
+                "expiry": str(r.get("expiry", "") or ""),
+                "contracts": "" if not r.get("contracts") else str(r.get("contracts")),
+            }
+            for r in inputs["portfolio_rows"]
+        ]
+    else:
+        holdings = _read_csv(inputs.get("portfolio_file", "data/portfolio.csv"), {"symbol", "shares", "avg_cost"})
     for r in holdings:
         # Zero or negative shares/cost is a data-entry mistake; position
         # weights, P&L and sizing would all be wrong.
@@ -371,13 +387,23 @@ def validate_inputs(inputs: dict) -> dict:
         contracts = _num(r.get("contracts", "") or "0") or 0
         if r.get("option_type", "").lower() == "call" and contracts * 100 > (_num(r["shares"]) or 0):
             raise ValueError(f"{r['symbol']}: {int(contracts)} short calls are not fully covered by {r['shares']} shares")
-    watch = _read_csv(inputs.get("watchlist_file", "data/watchlist.csv"), {"symbol"})
+    if isinstance(inputs.get("watchlist_rows"), list):
+        watch = [
+            {"symbol": str(r.get("symbol", "")).strip().upper(), "reason": str(r.get("reason", "") or "")}
+            for r in inputs["watchlist_rows"]
+            if str(r.get("symbol", "")).strip()
+        ]
+    else:
+        watch = _read_csv(inputs.get("watchlist_file", "data/watchlist.csv"), {"symbol"})
     # Remember this run's symbols: the watchlist check counts rows against them.
     held_syms = [r["symbol"].upper() for r in holdings]
     RUN_SYMBOLS["held"] = held_syms
     RUN_SYMBOLS["watched"] = [s for s in dict.fromkeys(r["symbol"].upper() for r in watch) if s not in held_syms]
     # Cash balance for the cash-floor check (data_snapshot passes it to portfolio_analytics).
-    inputs["cash"] = _read_cash(inputs.get("cash_file", "data/cash.csv"))
+    if inputs.get("cash_total") is not None:
+        inputs["cash"] = float(inputs["cash_total"])
+    else:
+        inputs["cash"] = _read_cash(inputs.get("cash_file", "data/cash.csv"))
 
     # Catch risk limits that are missing or clearly mistyped, e.g. 100 instead
     # of 10. A limit like that would quietly switch the risk checks off.
@@ -426,16 +452,36 @@ def validate_inputs(inputs: dict) -> dict:
     # Pre-fetch options.csv dossier only when options_strategy_task is enabled in crew.jsonc
     # (keeps standard `crewai run` overhead at zero when the task is toggled off).
     crew_raw = (ROOT / "crew.jsonc").read_text()
-    options_enabled = '"name": "options_strategy_task"' in _strip_jsonc(crew_raw)
+    options_enabled = (
+        bool(inputs["options_enabled"])
+        if "options_enabled" in inputs
+        else ('"name": "options_strategy_task"' in _strip_jsonc(crew_raw))
+    )
     if options_enabled:
         try:
             from tools.options_strategy_chain import build_options_dossier, load_options_csv
-            opt_path = ROOT / inputs.get("options_file", "data/options.csv")
-            opt_rows = load_options_csv(opt_path)
+            if isinstance(inputs.get("options_rows"), list):
+                opt_rows = [
+                    {
+                        "symbol": str(r.get("symbol", "")).strip().upper(),
+                        "bias": str(r.get("bias", "") or ""),
+                        "max_risk": str(r.get("max_risk", "") or ""),
+                        "target_dte": "" if r.get("target_dte") is None else str(r.get("target_dte")),
+                        "notes": str(r.get("notes", "") or ""),
+                    }
+                    for r in inputs["options_rows"]
+                    if str(r.get("symbol", "")).strip()
+                ]
+            else:
+                opt_path = ROOT / inputs.get("options_file", "data/options.csv")
+                opt_rows = load_options_csv(opt_path)
             RUN_SYMBOLS["options"] = [r["symbol"] for r in opt_rows]
             inputs["options_symbols"] = ", ".join(RUN_SYMBOLS["options"])
-            dossier, _ = build_options_dossier(opt_rows)
-            inputs["data_options"] = dossier
+            if opt_rows:
+                dossier, _ = build_options_dossier(opt_rows)
+                inputs["data_options"] = dossier
+            else:
+                inputs["data_options"] = "No symbols in options_watchlist."
         except Exception as e:  # noqa: BLE001
             inputs["options_symbols"] = ""
             inputs["data_options"] = f"Not available: options dossier failed ({e}). Use options_strategy_chain tool."

@@ -218,6 +218,7 @@ class RunRecorder(BaseEventListener):
                 _task_agent[name] = getattr(event, "agent_role", None) or _task_agent.get(name, "")
                 _task_status[name] = "running"
                 _write({"t": _ts(event), "type": "task_started", "task": name})
+            _notify_progress(f"Running {name}")
 
         @bus.on(TaskCompletedEvent)
         def _task_completed(source, event):
@@ -226,6 +227,7 @@ class RunRecorder(BaseEventListener):
                 _task_end[name] = _ts(event)
                 _task_status[name] = "completed"
                 _write({"t": _ts(event), "type": "task_completed", "task": name})
+            _notify_progress(f"Completed {name}")
 
         @bus.on(TaskFailedEvent)
         def _task_failed(source, event):
@@ -560,3 +562,65 @@ def _summary() -> str:
     lines += ["", "---", "Costs are estimates from the PRICES table in observability.py; "
                      "\"n/a\" means a model isn't in that table. Details: events.jsonl in this folder."]
     return "\n".join(lines) + "\n"
+
+
+_progress_cb = None
+
+
+def set_progress_callback(fn) -> None:
+    """Register an optional callback(step_text: str) invoked as tasks start/complete (used by worker.py)."""
+    global _progress_cb
+    _progress_cb = fn
+
+
+def _notify_progress(step: str) -> None:
+    if _progress_cb is not None:
+        try:
+            _progress_cb(step)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def get_run_snapshot() -> dict:
+    """Return structured in-memory telemetry & summary for DB persistence (used by worker.py)."""
+    with _lock:
+        end = datetime.now()
+        total = (end - _run["start"]).total_seconds() if _run.get("start") else 0.0
+        tasks_order = sorted(set(_task_start) | set(_llm), key=lambda n: _task_start.get(n, end))
+        tot_in = tot_out = tot_cached = tot_reason = 0
+        tot_cost = 0.0
+        tasks = []
+        for name in tasks_order:
+            s = _llm[name]
+            dur = (_task_end.get(name, end) - _task_start[name]).total_seconds() if name in _task_start else 0.0
+            tot_in += s["in"]
+            tot_cached += s["cached"]
+            tot_out += s["out"]
+            tot_reason += s["reasoning"]
+            tot_cost += s["cost"]
+            tasks.append({
+                "task": name,
+                "agent": _task_agent.get(name, ""),
+                "models": sorted(s["models"]),
+                "status": _task_status.get(name, "-"),
+                "duration_sec": round(dur, 1),
+                "calls": s["calls"],
+                "tokens_in": s["in"],
+                "tokens_out": s["out"],
+                "reasoning": s["reasoning"],
+                "est_cost_usd": round(s["cost"], 4),
+                "tool_calls": _tool_calls_by_task.get(name, 0),
+                "guardrail_fails": _guard_fails_by_task.get(name, 0),
+            })
+        return {
+            "duration_sec": round(total, 1),
+            "est_cost_usd": round(tot_cost, 4),
+            "tokens_in": tot_in,
+            "tokens_out": tot_out,
+            "tokens_cached": tot_cached,
+            "tokens_reasoning": tot_reason,
+            "degraded_count": len(_degraded),
+            "data_issues_count": len(_data_issues),
+            "summary_md": _summary() if _run.get("start") else "",
+            "tasks": tasks,
+        }
