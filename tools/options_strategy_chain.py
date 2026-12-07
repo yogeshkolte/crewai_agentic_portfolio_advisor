@@ -125,9 +125,9 @@ def _risk_free() -> float:
 def _history_df(symbol: str) -> pd.DataFrame:
     if _md is not None:
         try:
-            df = _md.get_history(symbol, period="1y", interval="1d", auto_adjust=True)
+            df = _md.get_ohlcv(symbol, period="2y")
             if df is not None and not df.empty:
-                return df
+                return df.tail(252)
         except Exception:
             pass
     try:
@@ -668,11 +668,11 @@ def build_options_dossier(rows: List[Dict[str, str]], max_workers: int = 4) -> T
     today = date.today().isoformat()
     default_cap = cash * 0.02 if cash > 0 else 2500.0
 
-    # Batch prefetch 1y OHLCV once if market_data is available.
+    # Batch prefetch 2y OHLCV once if market_data is available (shares cache with main crew).
     symbols = [r["symbol"] for r in rows]
     if _md is not None and symbols:
         try:
-            _md.prefetch_histories(symbols, period="1y")
+            _md.prefetch_ohlcv(symbols, period="2y")
         except Exception:
             pass
 
