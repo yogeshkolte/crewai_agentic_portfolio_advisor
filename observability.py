@@ -56,24 +56,55 @@ _PROCESS_START = time.time()
 OUTPUT = ROOT / "output"
 
 # US$ per 1M tokens: (input, cached input, output). Verify against your provider's pricing
-# page; prices change. Keys match the model name CrewAI reports (no "openai/" prefix);
-# a longer key wins, so "gpt-5-mini" is matched before "gpt-5".
+# page; prices change. Keys match the model name CrewAI reports (with or without provider
+# prefix); a longer key wins, so "gpt-5-mini" is matched before "gpt-5".
+# Models absent from PRICES fall back to LiteLLM's bundled local price map (offline).
 PRICES = {
+    # OpenAI (90% cache read discount)
     "gpt-5": (1.25, 0.125, 10.00),
     "gpt-5-mini": (0.25, 0.025, 2.00),
+    "gpt-5-nano": (0.05, 0.005, 0.40),
     # DeepSeek list prices at peak hours; off-peak is half, so costs may be overstated.
     "deepseek-flash": (0.30, 0.006, 1.20),
+    "deepseek-v4-flash": (0.30, 0.006, 1.20),
     "deepseek-v4-pro": (1.32, 0.044, 3.96),
-    # Claude (Haiku 5.5 at its rate for prompts up to 100K tokens)
+    # Claude (90% cache read discount)
     "claude-opus-5-5": (4.00, 0.20, 20.00),
     "claude-sonnet-5-5": (2.00, 0.10, 10.00),
     "claude-haiku-5-5": (0.10, 0.01, 0.50),
-    # Gemini (no cached-input price listed here, so cached input is charged as input).
-    # 3.8 Flash and 4 Argon are at launch prices that rise in Dec 2026 / Jan 2027.
-    "gemini-3.5-flash-lite": (0.30, 0.30, 2.50),
-    "gemini-3.8-flash": (0.75, 0.75, 3.75),
-    "gemini-4-argon": (2.00, 2.00, 10.00),
+    "claude-opus-5": (5.00, 0.50, 25.00),
+    "claude-sonnet-5": (2.00, 0.20, 10.00),
+    # Gemini 3.x (90% context-cache read discount)
+    "gemini-3.5-flash-lite": (0.30, 0.03, 2.50),
+    "gemini-3.5-flash": (1.50, 0.15, 9.00),
+    "gemini-3.8-flash": (0.75, 0.075, 3.75),
+    # Gemini 4 (95% implicit context-cache read discount; Argon/Carbon updated Dec 2026)
+    "gemini-4-hydrogen": (1.50, 0.075, 7.50),
+    "gemini-4-neon": (3.00, 0.15, 15.00),
+    "gemini-4-carbon": (4.00, 0.20, 20.00),
+    "gemini-4-argon": (4.00, 0.20, 20.00),
 }
+
+_LITELLM_COST_MAP: dict | None = None
+
+
+def _litellm_price_map() -> dict:
+    """Load LiteLLM's bundled local price JSON once (offline, no network fetch)."""
+    global _LITELLM_COST_MAP
+    if _LITELLM_COST_MAP is not None:
+        return _LITELLM_COST_MAP
+    try:
+        import importlib.util
+        spec = importlib.util.find_spec("litellm")
+        if spec and spec.origin:
+            p = Path(spec.origin).parent / "model_prices_and_context_window_backup.json"
+            if p.exists():
+                _LITELLM_COST_MAP = json.loads(p.read_text())
+                return _LITELLM_COST_MAP
+    except Exception:
+        pass
+    _LITELLM_COST_MAP = {}
+    return _LITELLM_COST_MAP
 
 TRUNC = 300  # max characters kept from tool arguments, outputs and error messages
 
@@ -132,9 +163,23 @@ def _write(record: dict) -> None:
 
 
 def _price(model: str):
+    """Return (input, cached_input, output) US$ per 1M tokens from PRICES or LiteLLM's local map."""
+    if not model:
+        return None
+    bare = model.rsplit("/", 1)[-1].lower()
     for key in sorted(PRICES, key=len, reverse=True):
-        if model == key or model.startswith(key + "-") or model.startswith(key + "_"):
+        if bare == key or bare.startswith(key + "-") or bare.startswith(key + "_"):
             return PRICES[key]
+    cmap = _litellm_price_map()
+    for candidate in (model, model.lower(), bare, f"gemini/{bare}", f"openai/{bare}",
+                      f"anthropic/{bare}", f"deepseek/{bare}"):
+        entry = cmap.get(candidate)
+        if isinstance(entry, dict) and entry.get("input_cost_per_token") is not None and entry.get("output_cost_per_token") is not None:
+            p_in = float(entry["input_cost_per_token"]) * 1_000_000
+            p_out = float(entry["output_cost_per_token"]) * 1_000_000
+            cc = entry.get("cache_read_input_token_cost")
+            p_cached = float(cc) * 1_000_000 if cc is not None else p_in
+            return (p_in, p_cached, p_out)
     return None
 
 
