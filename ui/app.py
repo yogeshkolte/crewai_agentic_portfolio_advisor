@@ -13,6 +13,7 @@ Where it reads from
 """
 import json
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -20,19 +21,31 @@ import pandas as pd
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import report_formatter as rf  # noqa: E402
+from ui.styling import (  # noqa: E402
+    action_badge,
+    conviction_badge,
+    countdown_badge,
+    style_inline_text,
+    style_markdown_for_streamlit,
+)
+
 OUTPUT = ROOT / "output"
 
-# Report tabs, in reading order: (label, file name ending).
+# Report tabs, in reading order: (label, file name ending, styling kind).
 REPORTS = [
-    ("Action plan", "07_action_plan.md"),
-    ("Risk", "06_risk.md"),
-    ("Technicals", "04_technicals.md"),
-    ("Holdings", "02_holdings_fundamentals.md"),
-    ("Watchlist", "03_watchlist_screen.md"),
-    ("Market", "01_market_context.md"),
-    ("Events", "events_calendar.md"),
-    ("Covered calls", "05_covered_calls.md"),
-    ("Data snapshot", "00_data_snapshot.md"),
+    ("Action plan", "07_action_plan.md", "action_plan"),
+    ("Risk", "06_risk.md", "risk"),
+    ("Technicals", "04_technicals.md", "technicals"),
+    ("Holdings", "02_holdings_fundamentals.md", "holdings"),
+    ("Watchlist", "03_watchlist_screen.md", "watchlist"),
+    ("Market", "01_market_context.md", "market"),
+    ("Events", "events_calendar.md", "events"),
+    ("Covered calls", "05_covered_calls.md", "generic"),
+    ("Data snapshot", "00_data_snapshot.md", "raw"),
 ]
 DEGRADED = "DEGRADED REPORT"
 # Short names for tasks in charts.
@@ -110,19 +123,321 @@ def run_label(run: dict) -> str:
     return label
 
 
-# ---------------------------------------------------------------------------
-# Rendering
-# ---------------------------------------------------------------------------
-def show_markdown(path: Path) -> None:
-    text = path.read_text()
-    text = re.sub(r"^<!--.*?-->\s*", "", text, flags=re.S)  # hidden notes at the top of some files
+def _matches_spotlight(text: str, spotlight: str) -> bool:
+    sym = spotlight.strip().upper()
+    if not sym:
+        return True
+    return bool(re.search(rf"(?<![A-Za-z0-9_]){re.escape(sym)}(?![A-Za-z0-9_])", text or "", re.I))
+
+
+def _peel_degraded(text: str) -> tuple[list[str], str]:
+    text = re.sub(r"^<!--.*?-->\s*", "", text, flags=re.S)
     if text.lstrip().startswith(f"> **{DEGRADED}**"):
-        banner, _, rest = text.partition("\n\n")
+        banner, _, rest = text.lstrip().partition("\n\n")
         problems = [line[4:] for line in banner.splitlines() if line.startswith("> - ")]
-        st.warning("**Degraded report.** It failed its checks on every attempt and the run continued with it. "
-                   "Verify anything you rely on.\n\n" + "\n".join(f"- {p}" for p in problems))
-        text = rest
-    st.markdown(text)
+        return problems, rest
+    return [], text
+
+
+# ---------------------------------------------------------------------------
+# Action Plan rich renderer (consistent across all LLMs)
+# ---------------------------------------------------------------------------
+def show_action_plan(path: Path, run_key: str, spotlight: str, filter_tables: bool) -> None:
+    raw_text = path.read_text(encoding="utf-8", errors="replace")
+    parsed = rf.parse_action_plan(raw_text, report_date=rf._date_from_filename(path))
+
+    # 1. Degraded report warning (if any)
+    if parsed["degraded_banner"]:
+        problems = [ln[4:] for ln in parsed["degraded_banner"].splitlines() if ln.startswith("> - ")]
+        st.warning(
+            "**Degraded report.** It failed its checks on every attempt and the run continued with it. "
+            "Verify anything you rely on.\n\n" + "\n".join(f"- {p}" for p in problems)
+        )
+
+    st.markdown(f"## {style_inline_text(parsed['title'], spotlight=spotlight)}")
+
+    # 2. Top Alert Banners & Catalyst Strip
+    if parsed["risk_alert"] or parsed["data_warnings"]:
+        alert_lines = []
+        if parsed["risk_alert"]:
+            alert_lines.append(f"**Risk & Limit Alerts:** {style_inline_text(parsed['risk_alert'], spotlight=spotlight)}")
+        if parsed["data_warnings"]:
+            dw_styled = " · ".join(style_inline_text(w, spotlight=spotlight) for w in parsed["data_warnings"])
+            alert_lines.append(f"**Data Warnings:** {dw_styled}")
+        has_breach = "breach" in parsed["risk_alert"].lower()
+        banner_fn = st.error if has_breach else st.warning
+        banner_fn("\n\n".join(alert_lines), icon="🚨" if has_breach else "⚠️")
+
+    key_events = [e for e in parsed["events_rows"] if e["is_key_catalyst"]]
+    cat_chips = []
+    for e in key_events[:5]:
+        cd = countdown_badge(e["days_away"], is_overlap=e["is_overlap"])
+        d_s = style_inline_text(e["date"], spotlight=spotlight)
+        ev_s = style_inline_text(e["event"], spotlight=spotlight)
+        cat_chips.append(f"{cd} {d_s} {ev_s}".strip())
+    info_parts = []
+    if cat_chips:
+        info_parts.append("**Next Catalysts:** " + " &nbsp;·&nbsp; ".join(cat_chips))
+    if parsed["next_review"]:
+        info_parts.append(f"**Next Review:** {style_inline_text(parsed['next_review'], spotlight=spotlight)}")
+    if info_parts:
+        st.info("\n\n".join(info_parts), icon="📅")
+
+    # 3. Render sections in canonical order
+    sec_by_num = {s["num"]: s for s in parsed["sections"] if s["num"] is not None}
+    extra_sections = [s for s in parsed["sections"] if s["num"] is None]
+
+    # Section 1: Executive Summary
+    if 1 in sec_by_num:
+        st.markdown("### 1. Executive Summary")
+        st.markdown(style_markdown_for_streamlit(sec_by_num[1]["body"], report_kind="action_plan", spotlight=spotlight))
+        st.divider()
+
+    # Section 2: Top Actions (Scannable Trade Cards + collapsible flat table)
+    if 2 in sec_by_num:
+        s2 = sec_by_num[2]
+        suffix = f" {s2['suffix']}" if s2["suffix"] else ""
+        st.markdown(f"### 2. Top Actions{suffix}")
+        actions = parsed["top_actions"]
+        if filter_tables and spotlight.strip():
+            actions = [a for a in actions if _matches_spotlight(f"{a['symbol']} {a['rationale']}", spotlight)]
+
+        if actions:
+            n_cols = 2 if len(actions) != 3 else 3
+            for row_start in range(0, len(actions), n_cols):
+                row_items = actions[row_start : row_start + n_cols]
+                cols = st.columns(n_cols)
+                for col, a in zip(cols, row_items):
+                    with col:
+                        with st.container(border=True):
+                            sym_disp = (
+                                f":yellow-background[**{a['symbol']}**]"
+                                if spotlight.strip().upper() == a["symbol"]
+                                else f"`{a['symbol']}`"
+                            )
+                            st.markdown(
+                                f"**#{a['priority']}** &nbsp; {sym_disp} &nbsp; {action_badge(a['action'])} &nbsp; {conviction_badge(a['conviction'])}"
+                            )
+                            m1, m2, m3 = st.columns(3)
+                            m1.markdown(f"**Size**  \n{style_inline_text(a['size'], spotlight=spotlight)}")
+                            m2.markdown(f"**Level**  \n{style_inline_text(a['level'], spotlight=spotlight)}")
+                            m3.markdown(f"**Stop**  \n{style_inline_text(a['stop'], spotlight=spotlight)}")
+                            if a["rationale"]:
+                                st.caption(style_inline_text(a["rationale"], spotlight=spotlight))
+            with st.expander("View Top Actions as flat table", expanded=False):
+                st.markdown(
+                    style_markdown_for_streamlit(
+                        s2["body"], report_kind="action_plan", spotlight=spotlight, filter_tables=filter_tables
+                    )
+                )
+        else:
+            msg = f"No active trades matching `{spotlight.strip().upper()}`." if (filter_tables and spotlight.strip()) else "No active trades this week — Hold / Watch."
+            st.caption(msg)
+        st.divider()
+
+    # Section 3: Holdings Table with Actionable-Only toggle
+    if 3 in sec_by_num:
+        h_left, h_right = st.columns([3, 2])
+        h_left.markdown("### 3. Holdings Table")
+        actionable_holdings_only = h_right.toggle(
+            "Actionable only (hide Hold)", value=False, key=f"act-hold-{run_key}"
+        )
+        h_rows = parsed["holdings_rows"]
+        if actionable_holdings_only:
+            h_rows = [r for r in h_rows if r["is_actionable"]]
+        if filter_tables and spotlight.strip():
+            h_rows = [r for r in h_rows if _matches_spotlight(f"{r['symbol']} {r['thesis']} {r['decision']}", spotlight)]
+
+        if h_rows:
+            tbl = [
+                "| Symbol | Weight | Thesis | Technical | Decision |",
+                "|---|---:|---|---|---|",
+            ]
+            for r in h_rows:
+                sym_cell = (
+                    f":yellow-background[**{r['symbol']}**]"
+                    if spotlight.strip().upper() == r["symbol"]
+                    else f"`{r['symbol']}`"
+                )
+                tbl.append(
+                    f"| {sym_cell} | {r['weight']} | {style_inline_text(r['thesis'], spotlight=spotlight)} "
+                    f"| {style_inline_text(r['technical'], spotlight=spotlight)} "
+                    f"| {style_inline_text(r['decision'], spotlight=spotlight)} |"
+                )
+            st.markdown("\n".join(tbl))
+        else:
+            st.caption("No holdings match the active filter.")
+        st.divider()
+
+    # Section 4: Watchlist Table with Actionable-Only toggle + collapsible Keep Watching
+    if 4 in sec_by_num:
+        w_left, w_right = st.columns([3, 2])
+        w_left.markdown("### 4. Watchlist Table")
+        has_keep_rows = any(not r["is_actionable"] for r in parsed["watchlist_rows"])
+        actionable_watch_only = (
+            w_right.toggle("Actionable only (Buy / Remove)", value=True, key=f"act-watch-{run_key}")
+            if has_keep_rows
+            else False
+        )
+        w_rows = parsed["watchlist_rows"]
+        if actionable_watch_only:
+            w_rows = [r for r in w_rows if r["is_actionable"]]
+        if filter_tables and spotlight.strip():
+            w_rows = [r for r in w_rows if _matches_spotlight(f"{r['symbol']} {r['trigger']}", spotlight)]
+
+        if w_rows:
+            tbl = [
+                "| Symbol | Verdict | Entry Level | Trigger to Act |",
+                "|---|---|---|---|",
+            ]
+            for r in w_rows:
+                sym_cell = (
+                    f":yellow-background[**{r['symbol']}**]"
+                    if spotlight.strip().upper() == r["symbol"]
+                    else f"`{r['symbol']}`"
+                )
+                tbl.append(
+                    f"| {sym_cell} | {action_badge(r['verdict'])} "
+                    f"| {style_inline_text(r['entry'], spotlight=spotlight)} "
+                    f"| {style_inline_text(r['trigger'], spotlight=spotlight)} |"
+                )
+            st.markdown("\n".join(tbl))
+        else:
+            st.caption("No watchlist rows match the active filter.")
+
+        if parsed["watchlist_keep_watching"]:
+            kw = parsed["watchlist_keep_watching"]
+            m_lbl = re.match(r"^\*{0,2}(Keep watching[^:]*):\*{0,2}\s*(.+)$", kw, re.I)
+            label = m_lbl.group(1) if m_lbl else "Keep watching"
+            rest_kw = m_lbl.group(2) if m_lbl else kw
+            expanded = bool(spotlight.strip() and _matches_spotlight(rest_kw, spotlight))
+            with st.expander(label, expanded=expanded):
+                st.markdown(style_inline_text(rest_kw, spotlight=spotlight))
+        st.divider()
+
+    # Section 5: Covered Call Actions (compact when switched off)
+    if 5 in sec_by_num:
+        c5 = sec_by_num[5]["body"]
+        if "switched off" in c5.lower():
+            st.caption("5. Covered Call Actions: switched off for now.")
+        else:
+            st.markdown("### 5. Covered Call Actions")
+            st.markdown(style_markdown_for_streamlit(c5, report_kind="action_plan", spotlight=spotlight, filter_tables=filter_tables))
+        st.divider()
+
+    # Section 6: Upcoming Events with Countdown & Overlap badges
+    if 6 in sec_by_num:
+        s6 = sec_by_num[6]
+        suffix = f" {s6['suffix']}" if s6["suffix"] else ""
+        st.markdown(f"### 6. Upcoming Events{suffix}")
+        e_rows = parsed["events_rows"]
+        if filter_tables and spotlight.strip():
+            e_rows = [
+                e for e in e_rows
+                if _matches_spotlight(f"{e['event']} {e['affected']} {e['action']}", spotlight)
+            ]
+        if e_rows:
+            has_aff = any(e["affected"] for e in e_rows)
+            if has_aff:
+                tbl = ["| When | Date | Event | Affected | Planned Action |", "|---|---|---|---|---|"]
+            else:
+                tbl = ["| When | Date | Event / Symbol | Planned Action |", "|---|---|---|---|"]
+            for e in e_rows:
+                when = countdown_badge(e["days_away"], is_overlap=e["is_overlap"]) or "—"
+                d_s = style_inline_text(e["date"], spotlight=spotlight)
+                ev_s = style_inline_text(e["event"], spotlight=spotlight)
+                act_s = style_inline_text(e["action"], spotlight=spotlight)
+                if has_aff:
+                    aff_s = style_inline_text(e["affected"] or "—", spotlight=spotlight)
+                    tbl.append(f"| {when} | {d_s} | {ev_s} | {aff_s} | {act_s} |")
+                else:
+                    tbl.append(f"| {when} | {d_s} | {ev_s} | {act_s} |")
+            st.markdown("\n".join(tbl))
+        else:
+            st.markdown(style_markdown_for_streamlit(s6["body"], report_kind="events", spotlight=spotlight))
+        st.divider()
+
+    # Section 7: Risks and Conflicts Resolved
+    if 7 in sec_by_num:
+        st.markdown("### 7. Risks and Conflicts Resolved")
+        st.markdown(style_markdown_for_streamlit(sec_by_num[7]["body"], report_kind="action_plan", spotlight=spotlight))
+        st.divider()
+
+    # Section 8: Real Clickable Pre-Trade Checklist with live progress counter
+    if 8 in sec_by_num:
+        st.markdown("### 8. Pre-Trade Checklist")
+        items = parsed["checklist_items"]
+        if items:
+            checked_count = 0
+            for idx, item in enumerate(items, 1):
+                if st.checkbox(style_inline_text(item, spotlight=spotlight), key=f"chk-{run_key}-{idx}"):
+                    checked_count += 1
+            st.progress(checked_count / len(items), text=f"{checked_count} / {len(items)} pre-trade checks confirmed")
+            if checked_count == len(items):
+                st.success("All pre-trade checks confirmed — ready to place orders.", icon="✅")
+        else:
+            st.markdown(style_markdown_for_streamlit(sec_by_num[8]["body"], report_kind="action_plan", spotlight=spotlight))
+        st.divider()
+
+    # Section 9: Next Review & Early-Review Triggers
+    if 9 in sec_by_num:
+        st.markdown("### 9. Next Review & Early-Review Triggers")
+        st.markdown(style_markdown_for_streamlit(sec_by_num[9]["body"], report_kind="action_plan", spotlight=spotlight))
+        st.divider()
+
+    # Section 10: Data Gaps
+    if 10 in sec_by_num:
+        st.markdown("### 10. Data Gaps")
+        st.markdown(style_markdown_for_streamlit(sec_by_num[10]["body"], report_kind="action_plan", spotlight=spotlight))
+
+    # Any non-standard extra sections
+    for ex in extra_sections:
+        st.divider()
+        st.markdown(f"### {ex['heading']}")
+        st.markdown(style_markdown_for_streamlit(ex["body"], report_kind="action_plan", spotlight=spotlight))
+
+    st.divider()
+    st.caption(rf.DISCLAIMER)
+
+    # Download row: formatted Markdown + standalone HTML briefing
+    dl1, dl2, _ = st.columns([1.2, 1.4, 3])
+    dl1.download_button(
+        "Download Markdown",
+        parsed["formatted_md"].encode("utf-8"),
+        file_name=path.name,
+        mime="text/markdown",
+        key=f"dl-md-{path}",
+    )
+    html_bytes = rf.render_action_plan_html(parsed["formatted_md"]).encode("utf-8")
+    dl2.download_button(
+        "Download HTML Briefing",
+        html_bytes,
+        file_name=path.with_suffix(".html").name,
+        mime="text/html",
+        key=f"dl-html-{path}",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Generic & cross-tab report rendering
+# ---------------------------------------------------------------------------
+def show_markdown(path: Path, report_kind: str, spotlight: str, filter_tables: bool) -> None:
+    raw_text = path.read_text(encoding="utf-8", errors="replace")
+    problems, text = _peel_degraded(raw_text)
+    if problems:
+        st.warning(
+            "**Degraded report.** It failed its checks on every attempt and the run continued with it. "
+            "Verify anything you rely on.\n\n" + "\n".join(f"- {p}" for p in problems)
+        )
+
+    if report_kind == "raw":
+        st.markdown(text)
+    else:
+        styled = style_markdown_for_streamlit(
+            text, report_kind=report_kind, spotlight=spotlight, filter_tables=filter_tables
+        )
+        st.markdown(styled)
+
     st.download_button("Download", path.read_bytes(), file_name=path.name, mime="text/markdown",
                        key=f"dl-{path}")
 
@@ -227,6 +542,11 @@ if not runs:
     st.stop()
 
 with st.sidebar:
+    st.header("Spotlight")
+    spotlight = st.text_input("Ticker symbol", placeholder="e.g. GOOGL, MU, LLY",
+                              help="Highlights this ticker across every report tab.").strip().upper()
+    filter_tables = st.checkbox("Filter tables to symbol", value=False, disabled=not spotlight)
+    st.divider()
     st.header("Runs")
     choice = st.radio("Run", runs, format_func=run_label, label_visibility="collapsed")
     st.caption(f"{len(runs)} run(s) in `output/`. Newest first.")
@@ -238,8 +558,8 @@ with st.sidebar:
 st.subheader(run_label(choice))
 show_header(choice)
 
-available = [(label, find(choice["files"], ending)) for label, ending in REPORTS]
-available = [(label, path) for label, path in available if path]
+available = [(label, find(choice["files"], ending), kind) for label, ending, kind in REPORTS]
+available = [(label, path, kind) for label, path, kind in available if path]
 extra = ["Run report"] if choice["folder"] and (choice["folder"] / "summary.md").exists() else []
 
 if not available and not extra:
@@ -250,10 +570,13 @@ if not find(choice["files"], "07_action_plan.md"):
     st.info("This run has no action plan; it stopped before the last task. See the Run report tab.")
 
 tabs = st.tabs([("⚠️ " if path.read_text().lstrip().startswith(f"> **{DEGRADED}**") else "") + label
-                for label, path in available] + extra)
-for tab, (label, path) in zip(tabs, available):
+                for label, path, _ in available] + extra)
+for tab, (label, path, kind) in zip(tabs, available):
     with tab:
-        show_markdown(path)
+        if kind == "action_plan":
+            show_action_plan(path, choice["key"], spotlight, filter_tables)
+        else:
+            show_markdown(path, kind, spotlight, filter_tables)
 if extra:
     with tabs[-1]:
         show_run_report(choice)
