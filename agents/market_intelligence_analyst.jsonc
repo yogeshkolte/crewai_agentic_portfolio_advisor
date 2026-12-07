@@ -3,8 +3,9 @@
   "role": "Market Intelligence Analyst",
   "goal": "{goal_market_intelligence_analyst}",  // text in agent_profiles.yaml
   "backstory": "{backstory_market_intelligence_analyst}",  // text in agent_profiles.yaml
-  // events_calendar removed: scheduled events belong exclusively in events_calendar_task.
-  "tools": ["SerperDevTool", "ScrapeWebsiteTool"],
+  // events_calendar removed (belongs in events_calendar_task); custom:web_reader replaces
+  // ScrapeWebsiteTool to extract clean Markdown via trafilatura instead of raw nav/script chrome.
+  "tools": ["SerperDevTool", "custom:web_reader"],
   "llm": {"python": "models.market_intelligence_analyst"},  // model chosen in models.jsonc
   // --- Guardrails: execution limits ---
   "allow_delegation": false,

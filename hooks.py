@@ -67,11 +67,16 @@ _TOOL_COUNTS: dict[tuple[str, str], int] = {}
 _LAST_BUDGET_BLOCK: dict[tuple[str, str], str] = {}
 
 
+def _is_scrape_tool(tool_name: str) -> bool:
+    n = (tool_name or "").lower()
+    return "scrape" in n or "website" in n or "web_reader" in n
+
+
 def _tool_kind(tool_name: str) -> str | None:
     n = (tool_name or "").lower()
     if "serper" in n or "search" in n:
         return "search"
-    if "scrape" in n or "website" in n:
+    if _is_scrape_tool(n):
         return "scrape"
     return None
 
@@ -121,8 +126,7 @@ if before_tool_call:
 
     @before_tool_call
     def restrict_scrape_domains(context):
-        name = (getattr(context, "tool_name", "") or "").lower()
-        if "scrape" not in name and "website" not in name:  # ScrapeWebsiteTool is named "Read website content"
+        if not _is_scrape_tool(getattr(context, "tool_name", "") or ""):
             return None
         args = getattr(context, "tool_input", None) or {}
         url = args.get("website_url") or args.get("url") if isinstance(args, dict) else str(args)
@@ -181,9 +185,8 @@ if after_tool_call:
     def explain_blocked_scrape(context):
         """CrewAI tells the agent only "Tool execution blocked by hook", so it tends to try one
         site after another. Replace that with the reason and the allowed domains."""
-        name = (getattr(context, "tool_name", "") or "").lower()
         result = getattr(context, "tool_result", None)
-        if ("scrape" not in name and "website" not in name) or not str(result or "").startswith(BLOCKED):
+        if not _is_scrape_tool(getattr(context, "tool_name", "") or "") or not str(result or "").startswith(BLOCKED):
             return None
         args = getattr(context, "tool_input", None) or {}
         url = (args.get("website_url") or args.get("url") if isinstance(args, dict) else str(args)) or ""
