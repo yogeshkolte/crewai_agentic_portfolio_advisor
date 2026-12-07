@@ -125,7 +125,7 @@ flowchart TD
 | `expected_output` "Length: …" | Per task | Shapes the answer and becomes part of the prompt | Short reports make risk and plan faster and cheaper |
 | `markdown` | `true` | Asks for Markdown output | Tables the checks and the viewer can parse |
 | `llm` | `{"python": "models.<agent>"}` | Loads the agent's model from `models.py` | One file (`models.jsonc`) switches provider or mixes models per agent |
-| `reasoning_effort` / Gemini `thinking_config` (in `models.py` / `models.jsonc`) | OpenAI/DeepSeek effort; Gemini `LOW` (`fast`/`judge`) / `MEDIUM` (`research`/`strong`) | Caps internal reasoning/thinking tokens per tier | Prevents unbounded Gemini thinking burn while keeping strong reasoning where judgement matters |
+| `reasoning_effort` / provider thinking controls (in `models.py` / `models.jsonc`) | OpenAI/Azure (`minimal`/`low`/`medium`); DeepSeek (`disabled`/`low`/`high`); Gemini (`LOW`/`MEDIUM`); Anthropic (`off`/`budget:4096`) | Translates one unified effort knob into each provider's native thinking/reasoning parameter | Prevents unbounded thinking burn across every provider while keeping deep reasoning where judgement matters |
 | `max_iter` | 8–20 | Caps think/tool-call rounds per task | Stops a looping agent |
 | `max_execution_time` | 300–900 s | Caps wall time per task | A stuck tool can't hold up the run |
 | `max_rpm` | 15–20 per agent, 30 per crew | Throttles requests per minute | Stays under API rate limits with four agents in parallel |
