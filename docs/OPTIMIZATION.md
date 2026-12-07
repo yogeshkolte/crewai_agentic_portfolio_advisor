@@ -38,21 +38,37 @@ Measured on recent runs with 12 holdings and 48 watchlist symbols:
 | 16 | `579f561` | `task_profiles.yaml` | `holdings` ran 333 words/holding (25.5 KB pasted into both `risk` and `plan`); `plan` copied 30+ `Keep watching` rows on `$15/1M` model | Tightened holdings prose to concise 1-sentence bullets (<150 words/holding) and limited action plan Section 4 table to actionable verdicts (`Buy now`/`Buy at level`/`Remove`) + 1 summary line | Cuts `gemini-4-neon` output & downstream input across `holdings`, `risk`, and `plan` |
 | 17 | `5c0fc1e` | `data_snapshot.py`, `guardrails.py`, `task_profiles.yaml` | `watchlist_screener` spent 67% of output tokens in reasoning summing `Q+V+C+D`, copying `Sector`/`Diversification`, and sorting 43 rows | Python `assemble_watchlist_report()` (via `check_watchlist_screen` transform) attaches `Sector`/`Diversification`, computes `Total`, sorts by `(-Total, -Quality)`, and assigns `Rank 1..N` | Eliminates arithmetic/sorting retries and slashes watchlist reasoning & output tokens while saving the exact standard 11-column table |
 | 18 | `a8db0d7` | `data_snapshot.py`, `guardrails.py`, `task_profiles.yaml` | `technical_analyst` copied 6 factual columns × 55 symbols (330 cells) verbatim from `{data_prices}` | Python `assemble_technicals_report()` (via `check_technicals` transform) merges `Trend`, `RSI`, `vs 50/200 DMA`, `RS`, `Support`, `Resistance` from `PRICE_FACTS` into the agent's 5-column levels table | Cuts technicals output tokens by ~55–60% while saving the exact standard 11-column `04_technicals.md` |
-| 19 | `be2a3e1` | `data/macro_calendar.csv`, `tools/events_calendar.py`, `task_profiles.yaml` | `events_calendar_task` ran 4 recurring Serper searches every run for fixed annual Fed/BLS/BEA release dates | Added official Dec 2026–Dec 2027 `data/macro_calendar.csv` loaded into `{data_events}` with automatic web-search fallback past coverage | Eliminates 4 Serper searches and extra LLM turn on `events_calendar_task` |
+| 19 | `be2a3e1` | `data/macro_calendar.csv`, `tools/events_calendar.py`, `task_profiles.yaml` | `events_calendar_task` ran 4 recurring Serper searches every run for fixed annual Fed/BLS/BEA release dates | Added official Dec 2026–Dec 2027 `data/macro_calendar.csv` loaded into `{data_events}` with automatic web-search fallback past coverage | Eliminates 4 Serper searches and extra LLM turn on `events_calendar_task` (verified: 5s, 0 tools, \$0.002 on DeepSeek) |
+| 20 | `56e0690`, `596cf80` | `models.jsonc` | DeepSeek `research`/`risk`/`fundamentals` spent 75–91% of output tokens on hidden reasoning; DeepSeek rejects CrewAI `LLMGuardrail` JSON-schema `response_format` with HTTP 400 | Kept latest DeepSeek API endpoints (`deepseek-flash` = V4.1-Flash-1017, `deepseek-v4-pro` = V4-Pro-0813); lowered `research`, `risk_manager`, and `fundamental_research_analyst` to `low` effort; moved `judge` to `gemini/gemini-4-hydrogen` (`minimal`); removed legacy `options_income_strategist` OpenAI override | Cuts DeepSeek tool calls **-90.7%** (86 → 8), input **-57.8%** (436K → 184K), output **-32.9%** (132K → 88.7K), and brings off-peak cost to **~\$0.19/run** while re-enabling plain-English reviews |
 
 ---
 
-## Verified Live Benchmark (`2026-12-04` vs `2026-12-07`, Gemini 4 Stack)
+## Verified Live Benchmarks
 
-| Metric | `2026-12-04` (Before) | `2026-12-07` (After commits 1–12) | Delta |
+### Gemini 4 Stack (`2026-12-04` vs `2026-12-07`)
+
+| Metric | `2026-12-04` (Before) | `2026-12-07 03:23` (Commits 1–12) | `2026-12-07 08:11` (Commits 13–19) |
 |---|---:|---:|---:|
-| Wall-clock duration | 13m 46s | **5m 34s** | **-59.6%** |
-| Model calls | 40 | **18** | **-55.0%** |
-| Tool calls (`Serper` / peer lookups) | 53 (34 / 18) | **13 (11 / 1)** | **-75.5%** |
-| Guardrail failures | 4 | **0** | **-100%** |
-| Output tokens (reasoning) | 173,422 (121,280) | **73,761 (42,716)** | **-57.5% (-64.8% reasoning)** |
-| Snapshot size | 211.4 KB | **115.7 KB** | **-45.3%** |
-| Repriced dollar cost (`48eff0c` rates) | >\$1.705 output+cached only (~\$2.10–\$2.35 real) | **\$1.166 all-in** | **~-45% to -50%** |
+| Wall-clock duration | 13m 46s | **5m 34s** | 12m 13s *(~4m active + 8m 18s Gemini 503 wait)* |
+| Model calls | 40 | 18 | **14** |
+| Tool calls (`Serper` / peer lookups) | 53 (34 / 18) | 13 (11 / 1) | **7 (6 / 1)** |
+| Guardrail failures | 4 | **0** | **0** |
+| Input tokens | 508,538 cached *(uncached hidden)* | 305,947 | **176,380** |
+| Output tokens (reasoning) | 173,422 (121,280) | 73,761 (42,716) | **64,392 (42,571)** |
+| Snapshot size | 211.4 KB | 115.7 KB | **93.3 KB** |
+| Repriced dollar cost (`48eff0c` rates) | >\$1.705 *(~\$2.10–\$2.35 real)* | \$1.166 all-in | **\$1.097 all-in** |
+
+### DeepSeek Stack (`2026-11-13` vs `2026-12-07`)
+
+| Metric | `2026-11-13` (Before) | `2026-12-07 09:17` (Commit `56e0690`) | Delta |
+|---|---:|---:|---:|
+| Wall-clock duration | 10m 19s | 12m 25s *(~9m 30s without 3 ZS retries)* | +2m 06s *(before `596cf80` fundamentals cap)* |
+| Model calls | 19 | **14** *(11 without retries)* | **-26.3%** |
+| Tool calls | 86 *(51 `price_indicators`, 23 Serper)* | **8** *(6 Serper, 1 `peer_multiples`, 1 `ANT`)* | **-90.7%** |
+| Input tokens (cached) | 436,355 (219,776) | **184,168** (77,952) | **-57.8%** |
+| Output tokens (reasoning) | 132,092 | **88,680** (65,878) | **-32.9%** |
+| Est. cost (Peak list price) | \$0.450 | **\$0.382** *(~\$0.30 without retries)* | **-15.1%** |
+| Actual billed cost (50% off-peak) | ~\$0.225 | **~\$0.191** *(~\$0.15 without retries)* | **~5.7× cheaper than Gemini 4** |
 
 ---
 
