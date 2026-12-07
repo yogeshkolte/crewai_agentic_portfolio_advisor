@@ -182,9 +182,13 @@ class PortfolioAnalyticsTool(BaseTool):
         if not shares:
             return "ERROR: no holdings given. Use 'SYM:SHARES' pairs."
         try:
-            data = yf.download(list(shares) + [BENCH], period="1y", interval="1d",
-                               auto_adjust=True, progress=False, group_by="column")
-            prices = data["Close"] if isinstance(data.columns, pd.MultiIndex) else data[["Close"]]
+            tickers = list(shares) + [BENCH]
+            if _md is not None:
+                prices = _md.get_close_frame(tickers, period="2y", tail_rows=260)
+            else:
+                data = yf.download(tickers, period="1y", interval="1d",
+                                   auto_adjust=True, progress=False, group_by="column")
+                prices = data["Close"] if isinstance(data.columns, pd.MultiIndex) else data[["Close"]]
         except Exception as e:
             return f"ERROR downloading prices: {e}. Report risk figures as N/A (unavailable)."
         prices = prices.dropna(how="all")

@@ -7,6 +7,7 @@ Macro events (FOMC, CPI, jobs...) are NOT included; use web search for those.
 
 import math
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
@@ -76,13 +77,14 @@ def third_fridays(start: date, end: date) -> list[tuple[date, str]]:
     return out
 
 
-def _implied_move(t: yf.Ticker, earnings_day: date) -> Optional[float]:
+def _implied_move(t: yf.Ticker, earnings_day: date, spot: Optional[float] = None) -> Optional[float]:
     """ATM straddle mid / spot for the first expiry on or after the earnings date."""
     try:
         exps = [e for e in t.options if date.fromisoformat(e) >= earnings_day]
         if not exps:
             return None
-        spot = float(t.history(period="5d")["Close"].dropna().iloc[-1])
+        if spot is None:
+            spot = float(t.history(period="5d")["Close"].dropna().iloc[-1])
         chain = t.option_chain(exps[0])
         k = chain.calls.iloc[(chain.calls["strike"] - spot).abs().argsort()[:1]]["strike"].iloc[0]
 
@@ -99,12 +101,13 @@ def _implied_move(t: yf.Ticker, earnings_day: date) -> Optional[float]:
         return None
 
 
-def _earnings(t: yf.Ticker, today: date, end: date) -> list[dict]:
-    cal: dict = {}
-    try:
-        cal = t.calendar or {}
-    except Exception:
-        pass
+def _earnings(t: yf.Ticker, today: date, end: date, cal: Optional[dict] = None) -> list[dict]:
+    if cal is None:
+        cal = {}
+        try:
+            cal = t.calendar or {}
+        except Exception:
+            pass
     cal_dates = [d for d in cal.get("Earnings Date", []) if isinstance(d, date)]
     is_range = len(cal_dates) > 1
 
@@ -157,24 +160,27 @@ class EventsCalendarTool(BaseTool):
         end = today + timedelta(days=days_ahead)
         earnings, dividends, errors = [], [], []
 
-        for s in syms:
+        def _one(s: str):
+            sym_earn, sym_div, sym_err = [], [], None
             try:
                 t = yf.Ticker(s)
-                # Probe first: the event lookups below swallow errors, so without this a
-                # network failure would look like "no events".
-                probe = t.history(period="5d")
+                # Reuse prefetched OHLCV close when available; otherwise probe Yahoo once.
+                probe = _md._ohlcv_cached(s) if _md is not None else None
                 if probe is None or probe.empty:
-                    errors.append(f"{s}: no data returned (fetch failed or unknown symbol)")
-                    continue
-                for r in _earnings(t, today, end):
-                    r["symbol"] = s
-                    r["move"] = _implied_move(t, r["date"])
-                    earnings.append(r)
+                    probe = t.history(period="5d")
+                if probe is None or probe.empty:
+                    return [], [], f"{s}: no data returned (fetch failed or unknown symbol)"
+                spot = float(probe["Close"].dropna().iloc[-1])
+                # Fetch t.calendar ONCE per symbol (previously fetched twice: in _earnings and below).
                 cal = {}
                 try:
                     cal = t.calendar or {}
                 except Exception:
                     pass
+                for r in _earnings(t, today, end, cal=cal):
+                    r["symbol"] = s
+                    r["move"] = _implied_move(t, r["date"], spot=spot)
+                    sym_earn.append(r)
                 ex, pay = cal.get("Ex-Dividend Date"), cal.get("Dividend Date")
                 if isinstance(ex, date) and today - timedelta(days=3) <= ex <= end:
                     amt = None
@@ -183,9 +189,17 @@ class EventsCalendarTool(BaseTool):
                         amt = float(divs.iloc[-1]) if len(divs) else None
                     except Exception:
                         pass
-                    dividends.append({"symbol": s, "ex": ex, "pay": pay if isinstance(pay, date) else None, "amt": amt})
+                    sym_div.append({"symbol": s, "ex": ex, "pay": pay if isinstance(pay, date) else None, "amt": amt})
             except Exception as e:
-                errors.append(f"{s}: {e}")
+                sym_err = f"{s}: {e}"
+            return sym_earn, sym_div, sym_err
+
+        with ThreadPoolExecutor(max_workers=min(4, max(1, len(syms)))) as pool:
+            for sym_earn, sym_div, sym_err in pool.map(_one, syms):
+                earnings.extend(sym_earn)
+                dividends.extend(sym_div)
+                if sym_err:
+                    errors.append(sym_err)
 
         # Backup for earnings: Finnhub (needs FINNHUB_API_KEY), for symbols where Yahoo failed or
         # found no earnings. Its dates are treated as Estimated.

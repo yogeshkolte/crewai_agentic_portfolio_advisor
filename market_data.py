@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -72,6 +73,112 @@ def cache_put(namespace: str, key: dict, value: str) -> None:
         p.write_text(json.dumps({"t": time.time(), "day": date.today().isoformat(), "value": value}))
     except Exception:
         pass  # a cache that can't be written must never break a tool
+
+
+# ---------------------------------------------------------------------------
+# In-process batched daily OHLCV cache (eliminates ~150+ redundant Yahoo calls)
+# ---------------------------------------------------------------------------
+_OHLCV_LOCK = threading.Lock()
+_OHLCV_STORE: dict[str, tuple[float, str, object]] = {}  # sym -> (ts, iso_day, pd.DataFrame)
+_OHLCV_TTL = 15 * 60
+
+
+def _ohlcv_cached(symbol: str):
+    sym = symbol.strip().upper()
+    today = date.today().isoformat()
+    with _OHLCV_LOCK:
+        entry = _OHLCV_STORE.get(sym)
+        if entry and entry[1] == today and time.time() - entry[0] <= _OHLCV_TTL:
+            return entry[2]
+    return None
+
+
+def _ohlcv_put(symbol: str, df) -> None:
+    sym = symbol.strip().upper()
+    with _OHLCV_LOCK:
+        _OHLCV_STORE[sym] = (time.time(), date.today().isoformat(), df)
+
+
+def prefetch_ohlcv(symbols: list[str], period: str = "2y") -> dict:
+    """Download daily OHLCV for all missing symbols in ONE batched yf.download() call.
+
+    Populates the in-process OHLCV cache so price_indicators, market_internals,
+    portfolio_analytics and events_calendar share one Yahoo download instead of
+    downloading SPY 74 times and every ticker 3-4 times per snapshot.
+    """
+    import pandas as pd
+    import yfinance as yf
+
+    needed = sorted({s.strip().upper() for s in symbols if s and s.strip() and _ohlcv_cached(s) is None})
+    if not needed:
+        return {}
+    try:
+        df = yf.download(needed, period=period, interval="1d", auto_adjust=True,
+                         progress=False, group_by="ticker", threads=True)
+    except Exception as e:  # noqa: BLE001 - callers fall back to per-symbol fetch
+        log.warning("Batched OHLCV prefetch failed (%d symbols): %s", len(needed), e)
+        return {}
+    if df is None or df.empty:
+        return {}
+
+    stored = {}
+    if len(needed) == 1:
+        sym = needed[0]
+        sub = df[sym] if isinstance(df.columns, pd.MultiIndex) and sym in df.columns.get_level_values(0) else df
+        sub = sub.dropna(subset=["Close"]) if "Close" in sub.columns else pd.DataFrame()
+        if not sub.empty:
+            _ohlcv_put(sym, sub)
+            stored[sym] = sub
+        return stored
+
+    top = set(df.columns.get_level_values(0)) if isinstance(df.columns, pd.MultiIndex) else set()
+    for sym in needed:
+        if sym not in top:
+            continue
+        sub = df[sym]
+        if "Close" in sub.columns:
+            sub = sub.dropna(subset=["Close"])
+            if not sub.empty:
+                _ohlcv_put(sym, sub)
+                stored[sym] = sub
+    return stored
+
+
+def get_ohlcv(symbol: str, period: str = "2y"):
+    """Return a cached 2y daily OHLCV DataFrame for one ticker, fetching it if absent."""
+    import pandas as pd
+    import yfinance as yf
+
+    sym = symbol.strip().upper()
+    hit = _ohlcv_cached(sym)
+    if hit is not None:
+        return hit
+    df = yf.Ticker(sym).history(period=period, interval="1d", auto_adjust=True)
+    df = df.dropna(subset=["Close"]) if df is not None and not df.empty else pd.DataFrame()
+    if not df.empty:
+        _ohlcv_put(sym, df)
+    return df
+
+
+def get_close_frame(symbols: list[str], period: str = "2y", tail_rows: Optional[int] = None):
+    """Build a Close-price DataFrame from the shared OHLCV cache (batch-fetching any gaps)."""
+    import pandas as pd
+
+    syms = sorted({s.strip().upper() for s in symbols if s and s.strip()})
+    prefetch_ohlcv(syms, period=period)
+    series = {}
+    for sym in syms:
+        df = _ohlcv_cached(sym)
+        if df is not None and not df.empty and "Close" in df.columns:
+            s = df["Close"].dropna()
+            if not s.empty:
+                series[sym] = s
+    if not series:
+        return pd.DataFrame()
+    frame = pd.DataFrame(series).sort_index()
+    if tail_rows:
+        frame = frame.tail(tail_rows)
+    return frame
 
 
 # ---------------------------------------------------------------------------

@@ -75,16 +75,24 @@ def _above(s: pd.Series, n: int) -> Optional[bool]:
 
 
 def _fred(series: str) -> Optional[pd.Series]:
+    cached = _md.cache_get("fred_series", {"series": series}, 12 * 3600)
+    if cached is not None:
+        import json
+        vals = json.loads(cached)
+        return pd.Series(vals, dtype=float).sort_index() if vals else None
     start = (date.today() - timedelta(days=400)).isoformat()
     url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series}&cosd={start}"
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "portfolio-crew"}),
-                                    timeout=15) as r:
+                                    timeout=12) as r:
             rows = list(csv.reader(io.StringIO(r.read().decode())))
     except Exception as e:  # noqa: BLE001 - the ETF ratios still give a read
         log.warning("FRED %s unavailable: %s", series, e)
         return None
     vals = {d: float(v) for d, v in rows[1:] if v not in ("", ".")}
+    if vals:
+        import json
+        _md.cache_put("fred_series", {"series": series}, json.dumps(vals))
     return pd.Series(vals, dtype=float).sort_index() if vals else None
 
 
@@ -196,12 +204,10 @@ def _leadership(c: pd.DataFrame, held: list[str], watched: list[str]) -> list[st
 
 
 def _fetch(held: list[str], watched: list[str]) -> str:
-    import yfinance as yf
     tickers = sorted(set(BREADTH + CREDIT + tuple(SECTORS) + tuple(held) + tuple(watched)))
-    df = yf.download(tickers, period="14mo", interval="1d", auto_adjust=True, progress=False, threads=True)
-    if df is None or df.empty:
+    c = _md.get_close_frame(tickers, period="2y", tail_rows=310)
+    if c is None or c.empty:
         return "ERROR fetching market internals: price data unavailable from Yahoo. Report breadth, credit and leadership as N/A (unavailable)."
-    c = df["Close"] if isinstance(df.columns, pd.MultiIndex) else df[["Close"]].rename(columns={"Close": tickers[0]})
     c = c.dropna(axis=1, how="all")
     if "SPY" not in c:
         return "ERROR fetching market internals: price data unavailable for SPY. Report breadth, credit and leadership as N/A (unavailable)."

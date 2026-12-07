@@ -29,6 +29,8 @@ class PriceIndicatorsInput(BaseModel):
 
 
 def _history(symbol: str, period: str = "2y") -> pd.DataFrame:
+    if _md is not None:
+        return _md.get_ohlcv(symbol, period=period)
     df = yf.Ticker(symbol).history(period=period, interval="1d", auto_adjust=True)
     return df.dropna(subset=["Close"]) if df is not None else pd.DataFrame()
 

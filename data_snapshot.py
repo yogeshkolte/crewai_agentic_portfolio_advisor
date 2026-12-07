@@ -148,6 +148,13 @@ def build(holdings: list[dict], watchlist: list[dict], risk_profile: dict, input
     sectors = ", ".join(f"{r['symbol'].upper()}:{r['sector']}" for r in holdings if r.get("sector"))
     pos = ", ".join(f"{r['symbol'].upper()}:{r['shares']}" for r in holdings)
 
+    # One batched 2y OHLCV download for every ticker used by price_indicators, market_internals,
+    # portfolio_analytics and events_calendar (eliminates ~150+ redundant Yahoo requests).
+    import market_data as _md
+    import market_internals
+    all_price_tickers = list(BENCHMARKS) + list(market_internals.BREADTH) + list(market_internals.CREDIT) + everyone
+    _md.prefetch_ohlcv(all_price_tickers, period="2y")
+
     jobs: dict[str, callable] = {
         "Events calendar": lambda: events._run(symbols=",".join(everyone),
                                               days_ahead=int(inputs.get("events_days") or 14)),
@@ -160,7 +167,6 @@ def build(holdings: list[dict], watchlist: list[dict], risk_profile: dict, input
     for s in BENCHMARKS:
         jobs[f"Benchmark {s}"] = (lambda s=s: prices._run(symbol=s))
     # Breadth, credit spreads and relative leadership for the market briefing (market_internals.py).
-    import market_internals
     jobs["Market internals"] = lambda: market_internals.build(held, watched)
     # How past plans and watchlist scores turned out (track_record.py; also updates the ledger).
     import track_record
