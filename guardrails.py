@@ -415,6 +415,17 @@ def validate_inputs(inputs: dict) -> dict:
     if not 0 < float(rp.get("max_sector_pct", 0)) <= 60:
         raise ValueError("risk_profile.max_sector_pct must be between 0 and 60")
 
+    # Sync runtime guardrail limits with this run's risk_profile (supports DB overrides from Web App).
+    global MAX_POSITION_PCT, DELTA_MIN, DELTA_MAX, MAX_DTE
+    MAX_POSITION_PCT = float(rp.get("max_position_pct", 10))
+    cc_cfg = rp.get("covered_calls") or {}
+    if isinstance(cc_cfg, dict):
+        lim = cc_cfg.get("hard_delta_limit")
+        if isinstance(lim, (list, tuple)) and len(lim) == 2:
+            DELTA_MIN, DELTA_MAX = float(lim[0]), float(lim[1])
+        if cc_cfg.get("max_dte") is not None:
+            MAX_DTE = int(cc_cfg["max_dte"])
+
     # Replace the placeholders in crew.jsonc with the real content the task
     # descriptions use: {portfolio}, {watchlist} and {risk_profile}, plus compact
     # symbol lists so tasks that don't need shares/cost/full risk JSON stay short.

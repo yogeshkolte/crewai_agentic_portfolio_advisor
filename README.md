@@ -217,7 +217,7 @@ Then edit the files with your real data.
 
 ### 5. Set your risk limits
 
-Edit `inputs.risk_profile` in `crew.jsonc`. The guardrails read these numbers, so this is the one place to change them.
+Edit `inputs.risk_profile` in `crew.jsonc` (for CLI runs) or adjust them anytime in the **Web App → Portfolio → Risk** tab (stored in SQLite/Postgres). Both the data tools (`portfolio_analytics`, watchlist diversification scoring) and the guardrails (`action_plan_checks`, `covered_call_limits`) read these numbers dynamically per run.
 
 | Setting                                | Default    | Meaning                                         |
 | -------------------------------------- | ---------- | ----------------------------------------------- |

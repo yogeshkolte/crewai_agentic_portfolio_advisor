@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "./api";
 import { BulkImportModal } from "./BulkImportModal";
 import type { AppSettings, CashAccount, Holding, WatchlistItem } from "./types";
@@ -46,6 +46,13 @@ export function PortfolioTab({ holdings, watchlist, cashAccounts, cashTotal, set
   );
   const [provDraft, setProvDraft] = useState(settings?.model_provider ?? "gemini");
   const [optEnabled, setOptEnabled] = useState(settings?.options_desk_enabled ?? true);
+
+  useEffect(() => {
+    if (!settings) return;
+    setRiskDraft(settings.risk_profile);
+    setProvDraft(settings.model_provider);
+    setOptEnabled(settings.options_desk_enabled);
+  }, [settings]);
 
   function toggleSet(set: Set<string>, sym: string, setter: (s: Set<string>) => void) {
     const next = new Set(set);
@@ -363,6 +370,17 @@ export function PortfolioTab({ holdings, watchlist, cashAccounts, cashTotal, set
                 max={15}
                 value={riskDraft.max_new_trades_per_week}
                 onChange={(e) => setRiskDraft({ ...riskDraft, max_new_trades_per_week: Number(e.target.value) })}
+              />
+            </label>
+            <label className="form-group">
+              <span>Hurdle Return (%)</span>
+              <input
+                className="input"
+                type="number"
+                min={1}
+                max={50}
+                value={riskDraft.hurdle_return_pct ?? 10}
+                onChange={(e) => setRiskDraft({ ...riskDraft, hurdle_return_pct: Number(e.target.value) })}
               />
             </label>
             <label className="form-group">
