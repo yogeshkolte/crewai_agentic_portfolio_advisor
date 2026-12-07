@@ -6,7 +6,7 @@ authors = [{ name = "Your Name", email = "you@example.com" }]
 requires-python = ">=3.10,<3.14"
 dependencies = [
     "ag-ui-crewai>=1.0.0",
-    "crewai[tools]>=1.15.30,<2.0.0",
+    "crewai[google-genai,tools]>=1.15.30,<2.0.0",
     "litellm>=1.102.4,<1.103",
     "numpy>=2.2.6",
     "pandas>=2.3.3,<4",
