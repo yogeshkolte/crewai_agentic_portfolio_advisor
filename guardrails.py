@@ -292,6 +292,8 @@ def _read_csv(path: str, required: set[str]) -> list[dict[str, str]]:
 # This run's symbols, set by validate_inputs ({"held": [...], "watched": [...]}; watched excludes held).
 # Empty on resume, where the checks that need it are skipped.
 RUN_SYMBOLS: dict[str, list[str]] = {}
+# Symbols with earnings inside the events window this run ({symbol: "YYYY-MM-DD"}), filled from data_events.
+RUN_EARNINGS: dict[str, str] = {}
 
 
 def _read_cash(path: str) -> float:
@@ -415,8 +417,20 @@ def validate_inputs(inputs: dict) -> dict:
         for k in SNAPSHOT_SLICES:
             inputs[k] = (f"Not available: the data snapshot failed ({e}). "
                          "Fetch what you need with your tools and list it under data gaps.")
+    _record_earnings(inputs.get("data_events", ""))
     task_profiles.fill_inputs(inputs)
     return inputs
+
+
+def _record_earnings(data_events: str) -> None:
+    """Remember symbols with earnings in the pre-fetched events window for deterministic checks."""
+    RUN_EARNINGS.clear()
+    table = _table_with(data_events or "", "date", "symbol", "status")
+    for r in table or []:
+        sym = _symbol_cell(r)
+        m = re.search(r"20\d{2}-\d{2}-\d{2}", _col(r, "date"))
+        if sym and m:
+            RUN_EARNINGS[sym] = m.group(0)
 
 
 # ===========================================================================
@@ -458,18 +472,28 @@ def safety_check(result) -> Tuple[bool, Any]:
     return _fail(problems, result) if problems else (True, result)
 
 
+_DATED_CITE = re.compile(
+    r"\([^()]{2,60},\s*20\d{2}-\d{2}-\d{2}\)"
+    r"|\([^()]*\b(?:Reuters|Bloomberg|WSJ|CNBC|Yahoo|FRED|SEC|MarketWatch|Barron|FT|PR Newswire"
+    r"|Business Wire|GlobeNewswire|Investor Relations|Press Release|8-K|10-K|10-Q|Earnings)\b[^()]*\)",
+    re.I,
+)
+
+
 def cites_sources(result) -> Tuple[bool, Any]:
     """Used on the market context and events calendar tasks.
 
-    What: the report must contain at least 3 links, or name its sources.
-    Why: news and dates without a source can't be checked, and an
-    unsourced "fact" is the easiest kind of hallucination to miss.
+    What: the report must contain at least 3 links, at least 3 named/dated citations,
+    or a Source column/label naming its sources.
+    Why: news and dates without a source can't be checked, and an unsourced "fact" is
+    the easiest kind of hallucination to miss. Previously only checking raw URLs or the
+    literal word "source" rejected valid reports citing "(Reuters, 2026-12-02)".
     """
     text = _text(result)
     links = re.findall(r"https?://\S+", text)
-    if len(links) < 3 and "source" not in text.lower():
-        return False, "Cite sources: add a link or named source for each news item or event."
-    return True, result
+    if len(links) >= 3 or "source" in text.lower() or len(_DATED_CITE.findall(text)) >= 3:
+        return True, result
+    return False, "Cite sources: add a link or named source (e.g. '(Reuters, YYYY-MM-DD)') for each news item or event."
 
 
 # Status words accepted at the start of an earnings row's Status cell. The
@@ -864,6 +888,42 @@ def risk_dashboard_complete(result) -> Tuple[bool, Any]:
     return _fail(problems, result) if problems else (True, result)
 
 
+def technicals_earnings_flagged(result) -> Tuple[bool, Any]:
+    """Deterministic replacement for REVIEW_TECHNICALS (saves 1 LLM judge call per run).
+
+    What: every symbol with earnings in the pre-fetched 14-day events window is flagged
+    with 'earnings' on its row or setup note in the technicals report.
+    """
+    if not RUN_EARNINGS:
+        return True, result
+    text = _text(result)
+    lines = text.splitlines()
+    problems = []
+    for sym, dt in sorted(RUN_EARNINGS.items()):
+        pat = re.compile(rf"(?<![A-Z0-9]){re.escape(sym)}(?![A-Z0-9])")
+        sym_lines = [ln for ln in lines if pat.search(ln.upper())]
+        if not any("earn" in ln.lower() for ln in sym_lines):
+            problems.append(f"{sym}: has earnings on {dt} (within 2 weeks); flag earnings risk on its row/setup note.")
+    return _fail(problems, result) if problems else (True, result)
+
+
+_PCT_TOKEN = re.compile(r"(\d+(?:\.\d+)?)\s*%(\s*of\s+(?:position|holding|shares|current))?", re.I)
+
+
+def _portfolio_weight_pcts(size: str) -> list[float]:
+    """Extract percentages referring to portfolio weight, ignoring share counts and '% of position'.
+
+    Previously `_num(size)` grabbed the first number in strings like '100 sh (~$29,171 / 2.7%)'
+    (reading 100 instead of 2.7) and falsely failed every action plan on attempt 1.
+    """
+    out = []
+    for m in _PCT_TOKEN.finditer(size):
+        if m.group(2):  # e.g. '100% of position' or '50% of holding'
+            continue
+        out.append(float(m.group(1)))
+    return out
+
+
 def action_plan_checks(result) -> Tuple[bool, Any]:
     """Used on the final action plan, the report you act on.
 
@@ -872,8 +932,9 @@ def action_plan_checks(result) -> Tuple[bool, Any]:
        against overtrading.
     2. Every Buy or Add needs a stop level. Deciding the exit before entering
        is what stops a small loss from becoming a large one.
-    3. No position size above your max_position_pct. Concentration is the
-       quickest way for one bad idea to hurt the whole portfolio.
+    3. No Buy/Add position weight above your max_position_pct. Concentration is the
+       quickest way for one bad idea to hurt the whole portfolio. Trim/Exit actions
+       reduce exposure and are not checked against the max-position cap.
     4. The disclaimer must be present, so the report is never mistaken for
        professional advice later.
     """
@@ -886,15 +947,17 @@ def action_plan_checks(result) -> Tuple[bool, Any]:
             problems.append(f"Top actions has {len(top)} rows; keep the 5 highest-conviction actions.")
         for r in top:
             sym, action = _col(r, "symbol"), _col(r, "action").lower()
+            is_reduce = any(a in action for a in ("trim", "exit", "sell", "reduce", "remove"))
             if any(a in action for a in ("buy", "add")):
                 stop = _col(r, "stop")
                 if not stop or "n/a" in stop.lower() or stop in ("-", "—"):
                     problems.append(f"{sym}: every Buy/Add needs a stop level.")
-            # Only sizes written as a percentage are checked; a share count or
-            # dollar amount can't be compared with the % limit.
+            # Check explicit portfolio-weight percentages (skip Trim/Exit, which reduce weight).
             size = _col(r, "size")
-            if "%" in size and (_num(size) or 0) > MAX_POSITION_PCT:
-                problems.append(f"{sym}: size {size} exceeds the {MAX_POSITION_PCT:g}% position limit.")
+            if not is_reduce and "%" in size:
+                pcts = _portfolio_weight_pcts(size)
+                if any(p > MAX_POSITION_PCT for p in pcts):
+                    problems.append(f"{sym}: size {size} exceeds the {MAX_POSITION_PCT:g}% position limit.")
     if DISCLAIMER not in text.lower():
         problems.append('End with: "This is research output, not investment advice. Verify before trading."')
     return _fail(problems, result) if problems else (True, result)
@@ -1030,8 +1093,8 @@ REVIEW_HOLDINGS = ("Every holding in the portfolio has a scorecard row and a sec
 # Row coverage, scores and Diversification values are checked in code; the review keeps the judgement part.
 REVIEW_WATCHLIST = ("No name with falling revenue or EPS, shrinking margins or cut estimates is called undervalued "
                     "just because its multiple is low, and Quality scores are not lowered for portfolio overlap.")
-# Stop/entry/trim arithmetic is checked in code (technical_levels); the review keeps the judgement part.
-REVIEW_TECHNICALS = "Every name with earnings in the next 2 weeks is flagged as making its levels less reliable."
+# Stop/entry/trim arithmetic and 2-week earnings flags are both checked in code now
+# (technical_levels + technicals_earnings_flagged), so technicals needs no LLM judge call.
 REVIEW_PLAN = ("Every disagreement between specialists is stated with its resolution, and no action contradicts a "
                "risk-manager red flag without an explicit written justification.")
 
@@ -1054,7 +1117,7 @@ def check_watchlist_screen(result):
 
 
 def check_technicals(result):
-    return _run_task_checks(result, [no_questions, technical_levels], REVIEW_TECHNICALS)
+    return _run_task_checks(result, [no_questions, technical_levels, technicals_earnings_flagged])
 
 
 def check_covered_calls(result):
