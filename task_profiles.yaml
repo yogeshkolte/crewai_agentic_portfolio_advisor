@@ -81,8 +81,8 @@ holdings_fundamental_review_task:
 
   expected_output: |-
     1. A per-holding scorecard table (Symbol | Business Stronger/Stable/Weaker | ROIC latest | Incremental ROIC | Capital allocation Good/Mixed/Poor | FCF Sustainable/At risk/Negative | Prospective return % | Valuation Cheap/Fair/Rich | Thesis status Intact/Weakening/Broken | Permanent impairment risk).
-    2. Then a section per holding: the five questions answered in one or two sentences each, with figures (Business trend, Capital allocation, Free cash flow, Valuation and prospective return, Permanent impairment risk), followed by the bull case, the bear case and "what would make me sell".
-    Length: under 250 words of prose per holding.
+    2. Then a concise section per holding: 5 short one-sentence bullets answering the five questions with key figures (Business trend, Capital allocation, Free cash flow, Valuation & prospective return, Permanent impairment risk), followed by 3 single-line bullets (Bull, Bear, What would make me sell). Do not repeat numbers already in the scorecard unless needed to justify a verdict.
+    Length: strictly under 150 words of prose per holding.
 
 watchlist_screening_task:
   description: |-
@@ -162,7 +162,7 @@ portfolio_action_plan_task:
     1. Executive summary (3–5 bullets: regime, portfolio health, top actions).
     2. Top 5 actions table (Priority | Symbol | Action | Size | Price/Level | Stop | Rationale | Conviction H/M/L).
     3. Holdings table (Symbol | Weight | Thesis | Technical | Decision).
-    4. Watchlist table (Symbol | Verdict | Entry level | Trigger to act).
+    4. Watchlist table (Symbol | Verdict | Entry level | Trigger to act): include rows ONLY for actionable verdicts (Buy now / Buy at level / Remove). Below the table, add ONE compact line listing all remaining names: "Keep watching (<N> names): <comma-separated symbols> (see 03_watchlist_screen.md and 04_technicals.md for scores and levels)."
     5. Covered call actions: write 'Switched off for now.'
     6. Upcoming events (next 2 weeks): earnings calls, ex-dividend dates, option expirations and macro events affecting the portfolio, each with the planned action before or after the event. Full details stay in events_calendar.md.
     7. Risks and conflicts resolved.
