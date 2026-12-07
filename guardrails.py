@@ -1278,4 +1278,14 @@ def check_risk(result):
 
 
 def check_action_plan(result):
-    return _run_task_checks(result, [action_plan_checks, data_gaps_section], REVIEW_PLAN)
+    ok, out = _run_task_checks(result, [action_plan_checks, data_gaps_section], REVIEW_PLAN)
+    if ok:
+        try:
+            import report_formatter
+            raw = _text(out)
+            formatted = report_formatter.format_action_plan(raw)
+            if formatted != raw:
+                return True, formatted
+        except Exception as exc:  # noqa: BLE001
+            _glog.warning("report_formatter skipped: %s", exc)
+    return ok, out
