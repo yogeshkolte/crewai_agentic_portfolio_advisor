@@ -374,9 +374,10 @@ def build(holdings: list[dict], watchlist: list[dict], risk_profile: dict, input
             max_position_pct=float(risk_profile.get("max_position_pct", 10)),
             max_sector_pct=float(risk_profile.get("max_sector_pct", 30)),
             min_cash_pct=float(risk_profile.get("min_cash_pct", 5))),
-        # Pre-fetch 7-day Yahoo/Finnhub headlines to avoid 20-30 exploratory Serper calls.
-        "News holdings": lambda: _md.recent_news_table(held, days=7, max_per_symbol=3),
-        "News watchlist": lambda: _md.recent_news_table(watched, days=7, max_per_symbol=2),
+        # Pre-fetch 7-day Finnhub/Yahoo headlines compactly (no long redirect URLs;
+        # 2 per holding, 1 per watchlist name -> cuts data_market by ~15-20 KB).
+        "News holdings": lambda: _md.recent_news_table(held, days=7, max_per_symbol=2, include_urls=False),
+        "News watchlist": lambda: _md.recent_news_table(watched, days=7, max_per_symbol=1, include_urls=False),
     }
     for s in ("SPY", "QQQ", "IWM"):
         jobs[f"Benchmark {s}"] = (lambda s=s: prices._run(symbol=s))
