@@ -4,7 +4,7 @@
   "goal": "{goal_fundamental_research_analyst}",  // text in agent_profiles.yaml
   "backstory": "{backstory_fundamental_research_analyst}",  // text in agent_profiles.yaml
   "llm": {"python": "models.fundamental_research_analyst"},  // model chosen in models.jsonc
-  "tools": ["custom:fundamentals", "SerperDevTool"],
+  "tools": ["custom:peer_multiples", "custom:fundamentals", "SerperDevTool"],
 
   // --- Guardrails: execution limits ---
   "allow_delegation": false,
