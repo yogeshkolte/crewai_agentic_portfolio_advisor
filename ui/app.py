@@ -44,6 +44,7 @@ REPORTS = [
     ("Watchlist", "03_watchlist_screen.md", "watchlist"),
     ("Market", "01_market_context.md", "market"),
     ("Events", "events_calendar.md", "events"),
+    ("Options desk", "08_options_strategies.md", "options"),
     ("Covered calls", "05_covered_calls.md", "generic"),
     ("Data snapshot", "00_data_snapshot.md", "raw"),
 ]
@@ -52,6 +53,7 @@ DEGRADED = "DEGRADED REPORT"
 TASK_LABELS = {
     "events_calendar_task": "Events", "market_context_task": "Market", "holdings_fundamental_review_task": "Holdings",
     "watchlist_screening_task": "Watchlist", "technical_analysis_task": "Technicals", "covered_call_task": "Covered calls",
+    "options_strategy_task": "Options desk",
     "risk_assessment_task": "Risk", "portfolio_action_plan_task": "Action plan", "(plain-English reviews)": "Reviews",
 }
 
@@ -566,7 +568,7 @@ if not available and not extra:
     st.info("This run produced no reports.")
     st.stop()
 
-if not find(choice["files"], "07_action_plan.md"):
+if not find(choice["files"], "07_action_plan.md") and not find(choice["files"], "08_options_strategies.md"):
     st.info("This run has no action plan; it stopped before the last task. See the Run report tab.")
 
 tabs = st.tabs([("⚠️ " if path.read_text().lstrip().startswith(f"> **{DEGRADED}**") else "") + label

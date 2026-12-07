@@ -85,7 +85,10 @@ crewai_agentic_portfolio_advisor/
 ├── track_record.py         # scores past plans and watchlist scores vs SPY, fed back into the next run
 ├── market_data.py          # retries, short-lived cache, backup sources (Finnhub, SEC EDGAR)
 ├── observability.py        # run reports in output/runs/
+├── options_strategist.py   # standalone Level 4 Options Strategy Desk runner (reads data/options.csv)
 ├── report_formatter.py     # consistent Gemini-style formatting, At-a-Glance callout, and HTML export for action plans
+├── skills/
+│   └── options-strategy-desk/SKILL.md  # reusable institutional Level 4 options playbook
 ├── ui/app.py               # report viewer (uv run streamlit run ui/app.py)
 ├── hooks.py                # blocks trading tools, limits websites, flags prompt injection
 ├── data/
@@ -262,6 +265,22 @@ uv run python report_formatter.py -i                              # format lates
 uv run python report_formatter.py output/20261207_07_action_plan.md --html --open  # export & open HTML
 uv run python report_formatter.py --all -i                        # normalize all output/*_07_action_plan.md
 ```
+
+### Dedicated Options Strategy Desk (`data/options.csv`)
+
+A dedicated Level 4 Options Strategy Desk agent (`agents/options_strategist.jsonc`, backed by the reusable institutional skill `skills/options-strategy-desk/SKILL.md` and the full calls+puts Greeks pre-fetcher `tools/options_strategy_chain.py`) recommends risk-managed strategies (vertical spreads, iron condors, calendars/diagonals, PMCC, covered calls, CSPs, collars, and Level 4 naked puts/strangles with margin & ±15% stress-test sizing — or `NO TRADE` when edge/liquidity is absent) for every ticker in `data/options.csv`.
+
+`data/options.csv` needs only a `symbol` column, and optionally accepts per-ticker overrides: `bias`, `max_risk`, `target_dte`, `notes`.
+
+```bash
+uv run python options_strategist.py                           # run standalone on data/options.csv
+uv run python options_strategist.py --symbols AAPL,MSFT,COPX  # ad-hoc ticker list
+uv run python options_strategist.py --provider deepseek       # override model provider
+uv run python options_strategist.py --dry-run                 # inspect pre-fetched Greeks & vol dossier (0 LLM tokens)
+uv run python scripts/toggle_options_strategist.py on         # optionally include in `crewai run` (off by default)
+```
+
+Reports are saved to `output/{YYYYMMDD}_08_options_strategies.md` and `output/runs/<timestamp>/` and appear under the **Options desk** tab in `ui/app.py`.
 
 ---
 

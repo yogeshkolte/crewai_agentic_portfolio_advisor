@@ -30,9 +30,9 @@ def action_badge(action_text: str) -> str:
     label = clean.upper()
     if "exit" in low or "sell all" in low or "remove" in low:
         return f":red-badge[{label}]"
-    if "trim" in low or "reduce" in low or "sell" in low:
+    if "trim" in low or "reduce" in low or "sell" in low or low.startswith("sto"):
         return f":orange-badge[{label}]"
-    if "buy" in low or "add" in low or "shortlist" in low:
+    if "buy" in low or "add" in low or "shortlist" in low or low.startswith("bto"):
         return f":green-badge[{label}]"
     if "hold" in low or "watch" in low:
         return f":gray-badge[{label}]"
@@ -234,6 +234,37 @@ def _style_table_cell(val: str, header_low: str, report_kind: str, spotlight: st
             return ":green-badge[CONFIRMED]"
         if "unverified" in low or "estimated" in low:
             return f":orange[{clean}]"
+
+    # Options Strategy Desk tab
+    if report_kind == "options":
+        if "risk type" in header_low:
+            if "undefined" in low or "l4" in low:
+                return ":red-badge[UNDEFINED (L4)]"
+            if "no trade" in low:
+                return ":gray-badge[NO TRADE]"
+            if "defined" in low:
+                return ":green-badge[DEFINED]"
+        if "strategy" in header_low:
+            if "no trade" in low:
+                return ":gray-badge[NO TRADE]"
+            return f":blue[**{clean}**]"
+        if "vol regime" in header_low:
+            if "rich" in low:
+                return f":orange[**{clean}**]"
+            if "cheap" in low:
+                return f":green[**{clean}**]"
+        if "bias" in header_low:
+            if "bull" in low:
+                return f":green[**{clean}**]"
+            if "bear" in low:
+                return f":red[**{clean}**]"
+            if "neutral" in low or "range" in low:
+                return f":blue[{clean}]"
+        if header_low == "action":
+            if low.startswith("sto") or "sell" in low:
+                return f":orange-badge[{clean.upper()}]"
+            if low.startswith("bto") or "buy" in low:
+                return f":green-badge[{clean.upper()}]"
 
     return style_inline_text(val, spotlight=spotlight)
 
