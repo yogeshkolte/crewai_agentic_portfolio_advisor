@@ -200,19 +200,18 @@
     },
     END COVERED CALLS DISABLED */
 
-    /* OPTIONS STRATEGIST DISABLED: run python3 scripts/toggle_options_strategist.py on to include in crewai run (or run `uv run python options_strategist.py` standalone anytime)
     {
       "name": "options_strategy_task",
       "agent": "options_strategist",
       "async_execution": true,
       "description": "{description_options_strategy_task}",
       "expected_output": "{expected_output_options_strategy_task}",
+      "context": [],
       "markdown": true,
       "output_file": "output/{file_date}_08_options_strategies.md",
       "guardrails": [{"python": "guardrails.check_options_strategy"}],
       "guardrail_max_retries": 2
     },
-    END OPTIONS STRATEGIST DISABLED */
 
     {
       "name": "risk_assessment_task",
