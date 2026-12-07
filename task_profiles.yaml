@@ -21,7 +21,7 @@
 
 events_calendar_task:
   description: |-
-    Build the events calendar from {current_date} through the next 14 days for the symbols in {portfolio} and {watchlist}. Work in this order and stop as soon as the tables are complete:
+    Build the events calendar from {current_date} through the next 14 days for holdings ({held_symbols}) and watchlist ({watchlist_symbols}). Work in this order and stop as soon as the tables are complete:
     1. The events_calendar tool output for every holding and watchlist symbol was fetched at run start and is included below under PRE-FETCHED DATA. Use its earnings, dividend and expiration figures exactly as given. Call the tool yourself only if that data shows ERROR.
     2. Macro events: use web search for the FOMC decision, CPI, jobs report and GDP/PCE dates inside the window. At most 4 searches in total. Prefer federalreserve.gov, bls.gov and bea.gov results, and take the dates from the search results.
     3. Earnings status: a date is Confirmed only if a search result from the company or its press release states it; otherwise mark it Estimated. Spend at most one search per HOLDING whose earnings fall in the window; do not search for watchlist names. ETFs have no earnings: list each once with Status 'N/A (ETF)' and no date.
@@ -46,7 +46,7 @@ market_context_task:
     2. Market breadth: is the move broad-based or carried by a handful of mega caps? Use the Market internals breadth table (equal-weight vs cap-weight, MAGS vs RSP, sectors above their averages) and its Breadth read.
     3. Credit conditions: are credit spreads widening? Use the high-yield and investment-grade spreads and the Credit read. Say so explicitly if spreads are widening while stocks hold up: that is an early warning.
     4. Relative leadership: which sectors and which holdings/watchlist names are beating or lagging SPY, and is that leadership Improving or Deteriorating? Use the Relative leadership tables.
-    5. For every symbol in {portfolio} and {watchlist}: material news from the past 7 days, each item classified as one of:
+    5. For holdings ({held_symbols}) and watchlist ({watchlist_symbols}): material news from the past 7 days, each item classified as one of:
        - Thesis-changing: new information that changes the investment case: guidance raised or cut, a major customer or contract won or lost, regulatory or legal action, M&A, a management departure, an accounting problem, a capital raise.
        - Thesis-confirming: new evidence consistent with the existing case: results in line, a planned launch on schedule, a trend continuing.
        - Noise: headlines unlikely to change an investment decision: price-move commentary, analyst target tweaks without new facts, opinion pieces, recycled stories, general market mentions.
@@ -62,17 +62,17 @@ market_context_task:
     1. Regime summary: 3–5 bullets, including the breadth and credit readings.
     2. Market internals table (Area | Reading | Evidence) with rows Breadth (Broad/Narrow/Mixed), Credit (Widening/Stable/Tightening) and Leadership (the sectors gaining and losing leadership), each with figures.
     3. Sector leaders/laggards table (Sector | RS 1m | RS 3m | Leadership Improving/Steady/Deteriorating).
-    4. Per-symbol news table (Symbol | Key news | Classification Thesis-changing/Thesis-confirming/Noise/None | Sentiment +/0/- | Why it does or doesn't matter). Every news item is dated and sourced; write "No material news" and None when there is nothing.
+    4. Per-symbol news table (Symbol | Key news | Source & Date | Classification Thesis-changing/Thesis-confirming/Noise/None | Sentiment +/0/- | Why it does or doesn't matter). Include rows ONLY for symbols with material news in the past 7 days (if none, include one row: All | No material news | Yahoo/Finnhub | None | 0 | No material catalysts), then add ONE line below the table: "No material news: <comma-separated remaining symbols>". Every news item must be dated and sourced.
     5. One line: "Environment: Changing" or "Environment: Unchanged", with the reason.
     Length: under 450 words outside the tables.
 
 holdings_fundamental_review_task:
   description: |-
-    For each holding in {portfolio}, answer five investment questions, each with the figures behind the answer:
+    For each holding ({held_symbols}), answer five investment questions, each with the figures behind the answer:
     1. Is the business getting stronger or weaker? Revenue and EPS growth (TTM and forward), gross and operating margin trend, ROIC trend, and estimate revisions. Revenue growth alone is not enough: growth with a falling ROIC is weakening.
     2. Is management allocating capital intelligently? Put most weight on ROIC and incremental ROIC (the return on the capital added over the years shown), then capex trend (% of revenue, capex/D&A), acquisitions, buybacks versus share count change, dividends, and debt issued. Buybacks that don't reduce the share count only offset stock-based compensation. Rate it Good, Mixed or Poor.
     3. Is the free cash flow sustainable? FCF trend, FCF after stock-based compensation (SBC % of FCF), capex needs, and share dilution. Rate it Sustainable, At risk or Negative.
-    4. Does the valuation offer an adequate prospective return? Compare P/E, EV/EBITDA and P/FCF with the 4 years shown and 2–3 peers. For peer comparisons, call the batch `peer_multiples` tool ONCE with all peer symbols comma-separated (never call `fundamentals` repeatedly for peers). Use the pre-computed prospective annual return (FCF yield plus forward EPS growth, or earnings yield when FCF is negative), show both parts, and compare the result with hurdle_return_pct in {risk_profile}.
+    4. Does the valuation offer an adequate prospective return? Compare P/E, EV/EBITDA and P/FCF with the 4 years shown and 2–3 peers. For peer comparisons, call the batch `peer_multiples` tool ONCE with all peer symbols comma-separated (never call `fundamentals` repeatedly for peers). Use the pre-computed prospective annual return (FCF yield plus forward EPS growth, or earnings yield when FCF is negative), show both parts, and compare the result with the hurdle return of {hurdle_return_pct}.
     5. What could permanently impair the thesis? A loss that would not recover, as opposed to a price drop: a broken competitive position, debt due within 12 months that cash doesn't cover, interest coverage below 3x, a dividend above 100% of FCF, heavy dilution, or an acquisition that destroys value. Debt maturities beyond 12 months are not in the data; say so when they matter.
     Use ROE only where it is meaningful; the data marks it "not meaningful" when equity is zero or negative. State the core thesis, whether it is Intact / Weakening / Broken, and what evidence would change that view. For news from the past 7 days, use at most 2 web searches per holding; take upcoming dates from the events calendar you are given.
 
@@ -86,7 +86,7 @@ holdings_fundamental_review_task:
 
 watchlist_screening_task:
   description: |-
-    Answer one question: which names in {watchlist} would be the best risk-adjusted addition to the existing portfolio in {portfolio}? Judge every name twice and give four separate scores from 1 (worst) to 5 (best):
+    Answer one question: which names in the watchlist ({watchlist_symbols}) would be the best risk-adjusted addition to the existing portfolio (holdings: {held_symbols})? Judge every name twice and give four separate scores from 1 (worst) to 5 (best):
     First, as a business:
     1. Quality: growth, margins, free cash flow, balance sheet, returns on capital.
     2. Valuation: is it undervalued, not just cheap? Compare the multiples (forward P/E, EV/EBITDA, FCF yield, PEG) with the company's growth and its estimate revisions. A low multiple on falling revenue or EPS, shrinking margins or estimates being cut is "Cheap for a reason": score it 2 or lower, never 4 or 5, however low the multiple.
@@ -142,9 +142,6 @@ risk_assessment_task:
 
     Data snapshot status:
     {data_status}
-
-    TRACK RECORD of past plans (computed in code; never quote a figure that is not in it). Start the Risks and conflicts section with one line per open item from the last plan: still stands, changed or dropped, and why. Do not repeat a call that was stopped out or keep repeating one that never filled without saying what is different now. Change how you set levels, stops or conviction only from a group marked "usable", and say which one:
-    {data_track_record}
 
   expected_output: |-
     A risk dashboard: weights table with limit status (OK/Warn/Breach), portfolio beta, correlation clusters, event-risk list, cash analysis, max size per proposed buy/add, and a "Red flags" list with the specific rule or bias each one violates. Length: under 400 words outside the tables; one line per red flag.

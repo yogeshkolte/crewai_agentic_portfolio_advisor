@@ -390,9 +390,13 @@ def validate_inputs(inputs: dict) -> dict:
         raise ValueError("risk_profile.max_sector_pct must be between 0 and 60")
 
     # Replace the placeholders in crew.jsonc with the real content the task
-    # descriptions use: {portfolio}, {watchlist} and {risk_profile}.
+    # descriptions use: {portfolio}, {watchlist} and {risk_profile}, plus compact
+    # symbol lists so tasks that don't need shares/cost/full risk JSON stay short.
     inputs["portfolio"] = _to_markdown(holdings)
     inputs["watchlist"] = _to_markdown(watch)
+    inputs["held_symbols"] = ", ".join(RUN_SYMBOLS["held"])
+    inputs["watchlist_symbols"] = ", ".join(RUN_SYMBOLS["watched"])
+    inputs["hurdle_return_pct"] = f"{rp.get('hurdle_return_pct', 10):g}%"
     inputs["risk_profile"] = json.dumps(rp, indent=2)
 
     # The website allowlist, in words, for agents that can read websites (the list lives in hooks.py).

@@ -43,6 +43,9 @@
     "cash_file": "data/cash.csv",               // account, amount: cash in dollars per account (summed); label accounts, no account numbers
     "portfolio": "(loaded from portfolio_file)",
     "watchlist": "(loaded from watchlist_file)",
+    "held_symbols": "(derived from portfolio_file)",      // compact ticker list for tasks that don't need shares/cost
+    "watchlist_symbols": "(derived from watchlist_file)", // compact non-held ticker list
+    "hurdle_return_pct": "10%",                           // extracted from risk_profile for holdings valuation check
     "events_days": 14,                          // look-ahead for the events calendar; keep equal to the events task's "next N days"
     "cash": "(loaded from cash_file)",          // total cash in dollars, for the risk check's cash-vs-minimum test
     "allowed_domains": "(from hooks.py)",       // website allowlist for the agents' prompts; filled at run start
