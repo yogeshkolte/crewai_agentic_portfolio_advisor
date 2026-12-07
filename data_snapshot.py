@@ -73,6 +73,27 @@ def _status(out: str) -> str:
 FIT: dict[str, int] = {}
 
 
+# Map Yahoo Finance sector names to their SPDR sector ETF so technicals get RS vs sector ETF
+# automatically in data_snapshot without the technical analyst making 50+ tool calls.
+SECTOR_ETF = {
+    "technology": "XLK",
+    "financial services": "XLF", "financials": "XLF",
+    "energy": "XLE",
+    "healthcare": "XLV", "health care": "XLV",
+    "industrials": "XLI",
+    "consumer cyclical": "XLY", "consumer discretionary": "XLY",
+    "consumer defensive": "XLP", "consumer staples": "XLP",
+    "utilities": "XLU",
+    "basic materials": "XLB", "materials": "XLB",
+    "real estate": "XLRE",
+    "communication services": "XLC",
+}
+
+
+def sector_etf_for(sector: str) -> str | None:
+    return SECTOR_ETF.get((sector or "").strip().lower())
+
+
 def _sector_industry(fundamentals: str) -> tuple[str, str]:
     m = re.search(r"\| Name / sector / industry \| (.*) / (.*?) / (.*?) \|", fundamentals or "")
     return (m.group(2).strip(), m.group(3).strip()) if m else ("N/A", "N/A")
@@ -152,7 +173,8 @@ def build(holdings: list[dict], watchlist: list[dict], risk_profile: dict, input
     # portfolio_analytics and events_calendar (eliminates ~150+ redundant Yahoo requests).
     import market_data as _md
     import market_internals
-    all_price_tickers = list(BENCHMARKS) + list(market_internals.BREADTH) + list(market_internals.CREDIT) + everyone
+    all_price_tickers = (list(BENCHMARKS) + list(market_internals.BREADTH)
+                         + list(market_internals.CREDIT) + list(market_internals.MACRO) + everyone)
     _md.prefetch_ohlcv(all_price_tickers, period="2y")
 
     jobs: dict[str, callable] = {
@@ -163,16 +185,18 @@ def build(holdings: list[dict], watchlist: list[dict], risk_profile: dict, input
             max_position_pct=float(risk_profile.get("max_position_pct", 10)),
             max_sector_pct=float(risk_profile.get("max_sector_pct", 30)),
             min_cash_pct=float(risk_profile.get("min_cash_pct", 5))),
+        # Pre-fetch 7-day Yahoo/Finnhub headlines to avoid 20-30 exploratory Serper calls.
+        "News holdings": lambda: _md.recent_news_table(held, days=7, max_per_symbol=3),
+        "News watchlist": lambda: _md.recent_news_table(watched, days=7, max_per_symbol=2),
     }
     for s in BENCHMARKS:
         jobs[f"Benchmark {s}"] = (lambda s=s: prices._run(symbol=s))
-    # Breadth, credit spreads and relative leadership for the market briefing (market_internals.py).
+    # Breadth, credit spreads, macro (VIX/10Y/DXY) and relative leadership (market_internals.py).
     jobs["Market internals"] = lambda: market_internals.build(held, watched)
     # How past plans and watchlist scores turned out (track_record.py; also updates the ledger).
     import track_record
     jobs["Track record"] = lambda: track_record.build(datetime.now().strftime("%Y-%m-%d"))
     for s in everyone:
-        jobs[f"Prices {s}"] = (lambda s=s: prices._run(symbol=s))
         # Holdings also get returns on capital, capital allocation and debt/dividend safety.
         jobs[f"Fundamentals {s}"] = (lambda s=s: funds._run(symbol=s, capital=s in held))
 
@@ -185,6 +209,15 @@ def build(holdings: list[dict], watchlist: list[dict], risk_profile: dict, input
                 results[name] = fut.result()
             except Exception as e:  # tools catch their own errors; this is a last resort
                 results[name] = f"ERROR fetching {name}: {e}. Report figures as N/A (unavailable)."
+    # Compute price_indicators AFTER fundamentals so every symbol gets its Yahoo sector ETF
+    # for RS vs sector ETF (using the already-prefetched OHLCV cache — zero extra Yahoo calls).
+    for s in everyone:
+        sec, _ = _sector_industry(results.get(f"Fundamentals {s}", ""))
+        sec_etf = sector_etf_for(sec)
+        try:
+            results[f"Prices {s}"] = prices._run(symbol=s, sector_etf=sec_etf)
+        except Exception as e:
+            results[f"Prices {s}"] = f"ERROR fetching Prices {s}: {e}. Report figures as N/A (unavailable)."
     track = results.pop("Track record")
     if isinstance(track, str):  # the job failed: give both inputs the error
         track = {"data_track_record": track, "data_track_record_scores": track}
@@ -207,9 +240,10 @@ def build(holdings: list[dict], watchlist: list[dict], risk_profile: dict, input
 
     out = {
         "data_events": results["Events calendar"],
-        "data_market": join([f"Benchmark {s}" for s in BENCHMARKS] + ["Market internals"]),
+        "data_market": join([f"Benchmark {s}" for s in BENCHMARKS]
+                            + ["Market internals", "News holdings", "News watchlist"]),
         "data_prices": join([f"Prices {s}" for s in everyone]),
-        "data_fundamentals_holdings": join([f"Fundamentals {s}" for s in held]),
+        "data_fundamentals_holdings": join([f"Fundamentals {s}" for s in held] + ["News holdings"]),
         "data_fundamentals_watchlist": (
             _safe_fit(held, watched, results, float(risk_profile.get("max_sector_pct", 30)))
             + "\n\n" + join([f"Fundamentals {s}" for s in watched])),

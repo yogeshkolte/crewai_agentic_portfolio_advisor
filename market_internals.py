@@ -35,6 +35,7 @@ SECTORS = {"XLK": "Technology", "XLF": "Financials", "XLE": "Energy", "XLV": "He
            "XLU": "Utilities", "XLB": "Materials", "XLRE": "Real estate", "XLC": "Communication services"}
 BREADTH = ("SPY", "RSP", "QQQ", "QQQE", "MAGS", "IWM")
 CREDIT = ("HYG", "LQD", "IEF")
+MACRO = ("^VIX", "^TNX", "DX-Y.NYB")
 SPREADS = {"BAMLH0A0HYM2": "High-yield spread (ICE BofA US HY OAS)",
            "BAMLC0A0CM": "Investment-grade spread (ICE BofA US Corporate OAS)"}
 M1, M3 = 21, 63            # trading days in 1 and 3 months
@@ -94,6 +95,46 @@ def _fred(series: str) -> Optional[pd.Series]:
         import json
         _md.cache_put("fred_series", {"series": series}, json.dumps(vals))
     return pd.Series(vals, dtype=float).sort_index() if vals else None
+
+
+def _macro(c: pd.DataFrame) -> list[str]:
+    """VIX, 10-year Treasury yield, and US Dollar Index so market_context needs 0 searches for them."""
+    out = ["### Macro regime inputs (Yahoo Finance)",
+           "| Indicator | Latest | 1-week change | 1-month change | 52-week range |",
+           "|---|---|---|---|---|"]
+    specs = (
+        ("^VIX", "VIX volatility index", "pts"),
+        ("^TNX", "US 10-year Treasury yield", "yield"),
+        ("DX-Y.NYB", "US Dollar Index (DXY)", "pct"),
+    )
+    for sym, label, kind in specs:
+        if sym not in c or c[sym].dropna().empty:
+            out.append(f"| {label} ({sym}) | N/A (unavailable) | N/A | N/A | N/A |")
+            continue
+        s = c[sym].dropna()
+        scale = 0.1 if (kind == "yield" and float(s.iloc[-1]) > 20) else 1.0
+        s = s * scale
+        last = float(s.iloc[-1])
+        yr = s.tail(252)
+        w1 = float(s.iloc[-6]) if len(s) > 5 else None
+        m1 = float(s.iloc[-1 - M1]) if len(s) > M1 else None
+        if kind == "yield":
+            fmt_l = f"{last:.2f}%"
+            c1w = f"{(last - w1) * 100:+.0f} bp" if w1 is not None else "N/A"
+            c1m = f"{(last - m1) * 100:+.0f} bp" if m1 is not None else "N/A"
+            rng = f"{yr.min():.2f}% – {yr.max():.2f}%"
+        elif kind == "pts":
+            fmt_l = f"{last:.2f}"
+            c1w = f"{last - w1:+.2f}" if w1 is not None else "N/A"
+            c1m = f"{last - m1:+.2f}" if m1 is not None else "N/A"
+            rng = f"{yr.min():.2f} – {yr.max():.2f}"
+        else:
+            fmt_l = f"{last:.2f}"
+            c1w = f"{(last / w1 - 1) * 100:+.1f}%" if w1 else "N/A"
+            c1m = f"{(last / m1 - 1) * 100:+.1f}%" if m1 else "N/A"
+            rng = f"{yr.min():.2f} – {yr.max():.2f}"
+        out.append(f"| {label} ({sym}) | {fmt_l} | {c1w} | {c1m} | {rng} |")
+    return out
 
 
 def _breadth(c: pd.DataFrame, universe: list[str]) -> list[str]:
@@ -204,7 +245,7 @@ def _leadership(c: pd.DataFrame, held: list[str], watched: list[str]) -> list[st
 
 
 def _fetch(held: list[str], watched: list[str]) -> str:
-    tickers = sorted(set(BREADTH + CREDIT + tuple(SECTORS) + tuple(held) + tuple(watched)))
+    tickers = sorted(set(BREADTH + CREDIT + MACRO + tuple(SECTORS) + tuple(held) + tuple(watched)))
     c = _md.get_close_frame(tickers, period="2y", tail_rows=310)
     if c is None or c.empty:
         return "ERROR fetching market internals: price data unavailable from Yahoo. Report breadth, credit and leadership as N/A (unavailable)."
@@ -215,7 +256,7 @@ def _fetch(held: list[str], watched: list[str]) -> str:
     lines = ["## Market internals",
              f"Prices as of {c.index[-1]:%Y-%m-%d} (intraday if the market is open). Sources: Yahoo Finance via yfinance; credit spreads from "
              f"FRED (ICE BofA indices). Retrieved {datetime.now():%Y-%m-%d %H:%M}.", ""]
-    lines += _breadth(c, held + watched) + [""] + credit + [""] + _leadership(c, held, watched)
+    lines += _macro(c) + [""] + _breadth(c, held + watched) + [""] + credit + [""] + _leadership(c, held, watched)
     missing = [t for t in tickers if t not in c]
     if missing or not fred_ok:
         lines.append("\nWARNING: " + "; ".join(

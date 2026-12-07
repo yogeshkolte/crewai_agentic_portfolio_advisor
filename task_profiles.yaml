@@ -54,7 +54,7 @@ market_context_task:
     6. Environment verdict: Changing or Unchanged. Call it Changing only when breadth, credit or leadership readings show it, or when several holdings have thesis-changing news, never because of the number of headlines.
     Research budget: at most 6 web searches and 3 page reads in total. Cover only the listed symbols, SPY/QQQ/IWM and their sector ETFs, and stop as soon as the tables are complete.
 
-    PRE-FETCHED DATA (price_indicators tool for SPY, QQQ, IWM and the 11 sector ETFs XLK, XLF, XLE, XLV, XLI, XLY, XLP, XLU, XLB, XLRE, XLC, then Market internals: breadth, credit spreads and relative leadership, fetched at run start; use it for the regime, breadth, credit and leadership numbers instead of reading websites):
+    PRE-FETCHED DATA (benchmarks SPY/QQQ/IWM, Market internals including VIX, 10-year Treasury yield, US Dollar Index, breadth, credit spreads and relative leadership, plus pre-fetched 7-day Yahoo/Finnhub company news; use this directly for regime, macro, breadth, credit, leadership and baseline headlines, and spend Serper searches ONLY to verify or deep-dive potential thesis-changing news):
     {data_market}
 
   expected_output: |-
@@ -76,7 +76,7 @@ holdings_fundamental_review_task:
     5. What could permanently impair the thesis? A loss that would not recover, as opposed to a price drop: a broken competitive position, debt due within 12 months that cash doesn't cover, interest coverage below 3x, a dividend above 100% of FCF, heavy dilution, or an acquisition that destroys value. Debt maturities beyond 12 months are not in the data; say so when they matter.
     Use ROE only where it is meaningful; the data marks it "not meaningful" when equity is zero or negative. State the core thesis, whether it is Intact / Weakening / Broken, and what evidence would change that view. For news from the past 7 days, use at most 2 web searches per holding; take upcoming dates from the events calendar you are given.
 
-    PRE-FETCHED DATA (fundamentals tool with capital=true for each holding, fetched at run start: valuation, annual history, estimates, returns on capital, capital allocation, debt and dividend safety; call the tool only for a holding missing here or showing ERROR):
+    PRE-FETCHED DATA (fundamentals tool with capital=true for each holding, plus pre-fetched 7-day Yahoo/Finnhub headlines for holdings; use the pre-fetched headlines first and search only when needed to verify a thesis-changing development; call fundamentals only for a holding missing here or showing ERROR):
     {data_fundamentals_holdings}
 
   expected_output: |-
@@ -115,7 +115,7 @@ technical_analysis_task:
     Level rules, checked in code: write every zone low–high (e.g. 4.50–4.95); the stop must be strictly below the entry/add zone's low, not equal to it (e.g. support minus half an ATR); the trim zone must start above the entry/add zone's high.
     This is an unattended batch run: nobody can answer questions, so never ask for confirmation or offer a shorter version; return the complete table for every name.
 
-    PRE-FETCHED DATA (price_indicators tool for every holding and watchlist name vs SPY, fetched at run start; call the tool only for a symbol missing here or showing ERROR, or to compare with a sector ETF):
+    PRE-FETCHED DATA (price_indicators for every holding and watchlist name including relative strength vs BOTH SPY and each name's SPDR sector ETF, fetched at run start; call the tool ONLY for a symbol missing here or showing ERROR):
     {data_prices}
 
   expected_output: |-

@@ -374,3 +374,102 @@ def edgar_fundamentals(symbol: str) -> Optional[str]:
     except Exception as e:
         log.warning("SEC EDGAR fundamentals for %s failed: %s", symbol, e)
         return None
+
+
+# ---------------------------------------------------------------------------
+# Recent company news (Yahoo Finance + optional Finnhub) for data_snapshot.py
+# ---------------------------------------------------------------------------
+def _symbol_recent_news(symbol: str, days: int = 7, limit: int = 3) -> list[dict]:
+    """Return up to `limit` headlines from the past `days` days for one ticker (cached 2h)."""
+    from datetime import timedelta, timezone
+    from zoneinfo import ZoneInfo
+
+    sym = symbol.strip().upper()
+    key = {"symbol": sym, "days": days, "limit": limit}
+    cached = cache_get("recent_news", key, 2 * 3600)
+    if cached is not None:
+        return json.loads(cached)
+
+    et = ZoneInfo("America/New_York")
+    cutoff = datetime.now(et) - timedelta(days=days)
+    items: list[dict] = []
+
+    try:
+        import yfinance as yf
+        for n in (yf.Ticker(sym).news or [])[:15]:
+            c = n.get("content") or n
+            pub = None
+            if c.get("pubDate"):
+                try:
+                    pub = datetime.fromisoformat(str(c["pubDate"]).replace("Z", "+00:00")).astimezone(et)
+                except ValueError:
+                    pub = None
+            elif n.get("providerPublishTime"):
+                pub = datetime.fromtimestamp(n["providerPublishTime"], tz=timezone.utc).astimezone(et)
+            if pub is None or pub < cutoff:
+                continue
+            title = (c.get("title") or "").strip().replace("|", "/").replace("\n", " ")
+            if not title:
+                continue
+            pub_name = ((c.get("provider") or {}).get("displayName") or n.get("publisher") or "Yahoo Finance").strip()
+            url = ((c.get("canonicalUrl") or {}).get("url") or (c.get("clickThroughUrl") or {}).get("url")
+                   or n.get("link") or "")
+            items.append({"date": pub.strftime("%Y-%m-%d"), "source": pub_name[:30], "title": title[:140], "url": url})
+            if len(items) >= limit:
+                break
+    except Exception as e:  # noqa: BLE001
+        log.warning("Yahoo news for %s failed: %s", sym, e)
+
+    # Optional Finnhub fallback if Yahoo had nothing in window.
+    token = os.getenv("FINNHUB_API_KEY")
+    if not items and token:
+        try:
+            d_from = cutoff.date().isoformat()
+            d_to = datetime.now(et).date().isoformat()
+            q = urllib.parse.urlencode({"symbol": sym, "from": d_from, "to": d_to, "token": token})
+            data = _get_json(f"https://finnhub.io/api/v1/company-news?{q}") or []
+            for d in data[:limit]:
+                title = (d.get("headline") or "").strip().replace("|", "/").replace("\n", " ")
+                if not title:
+                    continue
+                dt = (datetime.fromtimestamp(d["datetime"], tz=timezone.utc).astimezone(et).strftime("%Y-%m-%d")
+                      if d.get("datetime") else d_to)
+                items.append({"date": dt, "source": (d.get("source") or "Finnhub")[:30],
+                              "title": title[:140], "url": d.get("url") or ""})
+        except Exception as e:  # noqa: BLE001
+            log.warning("Finnhub news for %s failed: %s", sym, e)
+
+    cache_put("recent_news", key, json.dumps(items))
+    return items
+
+
+def recent_news_table(symbols: list[str], days: int = 7, max_per_symbol: int = 3, workers: int = 4) -> str:
+    """Fetch 7-day Yahoo/Finnhub headlines for a list of symbols as one compact table.
+
+    Pre-fetching structured headlines at snapshot time eliminates most exploratory
+    Serper news searches in market_context_task and holdings_fundamental_review_task.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    syms = list(dict.fromkeys(s.strip().upper() for s in symbols if s and s.strip()))
+    if not syms:
+        return "No symbols."
+    with ThreadPoolExecutor(max_workers=min(workers, max(1, len(syms)))) as pool:
+        fetched = dict(zip(syms, pool.map(lambda s: _symbol_recent_news(s, days=days, limit=max_per_symbol), syms)))
+    rows, quiet = [], []
+    for s in syms:
+        arts = fetched.get(s) or []
+        if not arts:
+            quiet.append(s)
+            continue
+        for a in arts:
+            src = f"[{a['source']}]({a['url']})" if a.get("url") else a["source"]
+            rows.append(f"| {s} | {a['date']} | {src} | {a['title']} |")
+    lines = [f"### Pre-fetched company news (past {days} days; Yahoo Finance / Finnhub)"]
+    if rows:
+        lines += ["| Symbol | Date | Source | Headline |", "|---|---|---|---|"] + rows
+    else:
+        lines.append("No headlines found in the past 7 days.")
+    if quiet:
+        lines.append(f"\nNo headlines in past {days}d: {', '.join(quiet)}")
+    return "\n".join(lines)
