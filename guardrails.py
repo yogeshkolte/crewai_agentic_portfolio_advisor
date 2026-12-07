@@ -1216,8 +1216,57 @@ def check_watchlist_screen(result):
     )
 
 
+def _price_facts() -> dict[str, dict[str, str]]:
+    try:
+        import data_snapshot
+        return data_snapshot.PRICE_FACTS
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def assemble_technicals_report(text: str) -> str:
+    """Merge the 6 factual indicator columns from PRICE_FACTS into technical_analyst's compact table.
+
+    Lets technical_analyst output only 5 judgement columns (Symbol | Entry/Add Zone | Trim Zone |
+    Stop | Setup Note), cutting output tokens ~55-60% while saving the full 11-column report.
+    """
+    cols = ("symbol/ticker", "entry/add", "stop")
+    table = _table_with(text, *cols)
+    facts = _price_facts()
+    if not table or not facts:
+        return text
+    # If the agent already emitted the full factual table, leave it untouched.
+    headers = set(table[0].keys())
+    if any("rsi" in h for h in headers) and any("support" in h for h in headers):
+        return text
+
+    out_lines = [
+        "| Symbol | Trend (D/W) | RSI | vs 50/200 DMA | Rel. Strength (1m/3m vs SPY; Sector) | Support (20d/60d) | Resistance (20d/60d) | Entry/Add Zone | Trim/Target Zone | Stop | Setup Note |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in table:
+        sym = _symbol_cell(r)
+        if not sym:
+            continue
+        f = facts.get(sym) or {"trend": "N/A", "rsi": "N/A", "vs_ma": "N/A", "rs": "N/A",
+                               "support": "N/A", "resistance": "N/A"}
+        entry = _col(r, "entry/add") or "N/A"
+        trim = _col(r, "trim/target") or "N/A"
+        stop = _col(r, "stop") or "N/A"
+        note = _col(r, "setup/note/comment") or ""
+        out_lines.append(
+            f"| {sym} | {f['trend']} | {f['rsi']} | {f['vs_ma']} | {f['rs']} | "
+            f"{f['support']} | {f['resistance']} | {entry} | {trim} | {stop} | {note} |"
+        )
+    return _replace_table(text, cols, "\n".join(out_lines))
+
+
 def check_technicals(result):
-    return _run_task_checks(result, [no_questions, technical_levels, technicals_earnings_flagged])
+    return _run_task_checks(
+        result,
+        [no_questions, technical_levels, technicals_earnings_flagged],
+        transform=assemble_technicals_report,
+    )
 
 
 def check_covered_calls(result):

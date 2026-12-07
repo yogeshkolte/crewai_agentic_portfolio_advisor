@@ -73,6 +73,9 @@ def _status(out: str) -> str:
 # (read by guardrails.assemble_watchlist_report and guardrails.watchlist_scores).
 FIT: dict[str, int] = {}
 FIT_SECTOR: dict[str, str] = {}
+# Factual technical indicators per symbol, captured by compact_prices_table()
+# (read by guardrails.assemble_technicals_report so technical_analyst skips copying 330+ cells).
+PRICE_FACTS: dict[str, dict[str, str]] = {}
 
 
 # Map Yahoo Finance sector names to their SPDR sector ETF so technicals get RS vs sector ETF
@@ -169,7 +172,11 @@ def compact_prices_table(symbols: list[str], results: dict[str, str], prefix: st
 
     Cuts ~45K chars (~11.3K tokens) for 60 symbols down to ~10K chars (~2.5K tokens)
     without dropping any indicator needed by technical_analyst or market_context.
+    Also records factual columns in PRICE_FACTS (for prefix='Prices') so guardrails can
+    merge them into technical_analysis_task's compact output.
     """
+    if prefix == "Prices":
+        PRICE_FACTS.clear()
     asof = ""
     for s in symbols:
         m = re.search(r"Data as of (\d{4}-\d{2}-\d{2})", results.get(f"{prefix} {s}", ""))
@@ -185,6 +192,9 @@ def compact_prices_table(symbols: list[str], results: dict[str, str], prefix: st
         raw = results.get(f"{prefix} {s}", "")
         if not raw or raw.startswith("ERROR"):
             err = (raw.splitlines()[0][:70] if raw else "N/A (missing)")
+            if prefix == "Prices":
+                PRICE_FACTS[s] = {"trend": "N/A", "rsi": "N/A", "vs_ma": "N/A", "rs": "N/A",
+                                  "support": "N/A", "resistance": "N/A"}
             lines.append(f"| {s} | {err} | - | - | - | - | - | - | - | - | - | - | - | - |")
             continue
         kv = _kv(raw)
@@ -197,11 +207,33 @@ def compact_prices_table(symbols: list[str], results: dict[str, str], prefix: st
         atr = kv.get("ATR(14)", "N/A").replace(" of price", "")
         rs_spy = kv.get("Relative strength vs SPY", "N/A")
         rs_sec = "-"
+        sec_short = ""
         for k, v in kv.items():
             if k.startswith("Relative strength vs ") and k != "Relative strength vs SPY":
                 etf = k.replace("Relative strength vs ", "")
                 rs_sec = f"{etf}: {v}"
+                m1 = re.search(r"1m\s*([+-]?[\d.]+%|N/A)", v)
+                sec_short = f"; {etf} {m1.group(1)}" if m1 else ""
                 break
+        vs_parts = kv.get("Price vs SMA 20 / 50 / 200", "N/A").split(" / ")
+        vs_50_200 = f"{vs_parts[1]} / {vs_parts[2]}" if len(vs_parts) >= 3 else kv.get("Price vs SMA 20 / 50 / 200", "N/A")
+        sr20 = kv.get("Support / resistance (20d)", "N/A / N/A").split(" / ")
+        sr60 = kv.get("Support / resistance (60d)", "N/A / N/A").split(" / ")
+        sup = f"{sr20[0]} / {sr60[0]}" if len(sr20) >= 2 and len(sr60) >= 2 else "N/A"
+        res = f"{sr20[1]} / {sr60[1]}" if len(sr20) >= 2 and len(sr60) >= 2 else "N/A"
+        spy_1m = re.search(r"1m\s*([+-]?[\d.]+%|N/A)", rs_spy)
+        spy_3m = re.search(r"3m\s*([+-]?[\d.]+%|N/A)", rs_spy)
+        rs_compact = (f"{spy_1m.group(1)} / {spy_3m.group(1)}{sec_short}"
+                      if spy_1m and spy_3m else rs_spy)
+        if prefix == "Prices":
+            PRICE_FACTS[s] = {
+                "trend": f"{td.capitalize()}/{tw.capitalize()}",
+                "rsi": kv.get("RSI(14)", "N/A"),
+                "vs_ma": vs_50_200,
+                "rs": rs_compact,
+                "support": sup,
+                "resistance": res,
+            }
         lines.append(
             f"| {s} | {close} | {td}/{tw} | {kv.get('SMA 20 / 50 / 200', 'N/A')} | "
             f"{kv.get('Price vs SMA 20 / 50 / 200', 'N/A')} | {kv.get('RSI(14)', 'N/A')} | {macd_short} | "
