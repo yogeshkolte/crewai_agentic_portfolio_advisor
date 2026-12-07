@@ -1,0 +1,44 @@
+# Tool and Token Optimization Log
+
+This document records the tool-usage, prompt-size, and token optimizations implemented across the Portfolio Advisor crew, the empirical run-telemetry evidence behind each change, and the knobs available to tune them.
+
+## Baseline telemetry (before optimization)
+
+Measured on recent runs with 12 holdings and 48 watchlist symbols:
+
+- **2026-12-04 (Gemini):** 13m 46s, 40 model calls, **173,422 output tokens** (**121,280 / 69.9% hidden reasoning tokens**), 508,538 cached input tokens (uncached input tokens hidden as `0` by an observability bug), 53 tool calls, 4 guardrail retries.
+- **Data snapshot (`00_data_snapshot.md`):** **211,336 chars (~52.8K tokens)**, dominated by `Fundamentals: watchlist` (96,789 chars), `Prices and indicators` (45,159 chars), `Fundamentals: holdings` (43,022 chars), and `Benchmarks` (16,778 chars).
+- **Cross-provider patterns:**
+  - `portfolio_action_plan_task` failed attempt 1 on **every recent run** (`2026-12-04`, `2026-12-02`, `2026-11-25`, `2026-11-22`, `2026-11-17`) due to a false-positive percentage check.
+  - `market_context_task` failed attempt 1 on 3 of the last 4 Gemini runs and on DeepSeek (`2026-11-13`) due to a brittle `cites_sources` check.
+  - `technical_analysis_task` made **51 `price_indicators` calls** on `2026-11-13` (107.7K input tokens) because sector-ETF relative strength was not pre-fetched.
+  - `holdings_fundamental_review_task` made **18 single-ticker `fundamentals` calls** on `2026-12-04` (~36K chars across 3 extra LLM turns) just to fetch peer multiples.
+
+---
+
+## Summary of optimizations (in commit order)
+
+| # | Commit | Area | Problem addressed | Change | Measured / expected impact |
+|---|---|---|---|---|---|
+| 1 | `373c835` | `observability.py` | Gemini input tokens reported as `0`; reasoning tokens hidden from `summary.md` | Read `prompt_token_count`, clamp `max(0, inp - cached)`, display reasoning tokens in `summary.md` | Accurate Gemini input cost & visibility into thinking-token spend |
+| 2 | `1a10cb4` | `guardrails.py` | False-positive retries on `action_plan_checks` (5/5 runs) and `cites_sources` (3/4 runs); LLM judge used for deterministic earnings flag | Parse portfolio-weight `%` only (skip Trim/Exit); recognize dated/named citations; check 2-week earnings flags deterministically in `technicals_earnings_flagged` | Eliminates 2–3 full task retries per run (**-20–30% total tokens**, **-4–5 min** wall time) and removes 1 judge LLM call |
+| 3 | `d7b7bdb` | `models.py` | CrewAI auto-enabled unbounded Gemini thinking (69.9% of all output tokens; 94.2% on judge calls) | Map tier/effort to `ThinkingConfig(thinking_level=..., include_thoughts=False)` (`fast`/`judge` → `LOW`, `research`/`strong` → `MEDIUM`; `thinking_budget` on Gemini 2.5) | Cuts Gemini output/thinking tokens by **~40–55%** and cuts wall time by **3–5 min** |
+| 4 | `d1facaf` | `market_data.py`, `data_snapshot.py`, `market_internals.py`, `tools/*.py` | ~150+ redundant Yahoo Finance downloads per snapshot (74× `SPY`), double `t.calendar`, uncached FRED, 5 stale `.bak` files | One batched `yf.download` OHLCV prefetch shared across all tools; 12h disk cache for FRED; deduplicate & parallelize `events_calendar`; remove `.bak` files | Eliminates **~150+ Yahoo HTTP calls** per snapshot and prevents repeated FRED timeout stalls |
+| 5 | `064cf40` | `market_internals.py`, `market_data.py`, `data_snapshot.py`, `task_profiles.yaml` | Agents spent 2–5 searches on VIX/10Y/DXY, up to 51 calls for sector-ETF RS, and 20–34 searches for routine 7-day news | Pre-fetch `^VIX`, `^TNX`, `DX-Y.NYB`; compute `RS vs sector ETF` from cached OHLCV; pre-fetch 7-day Yahoo/Finnhub headlines (cached 2h) | Eliminates VIX/10Y/DXY searches, eliminates all sector-RS tool calls, and sharply cuts exploratory news searches |
+| 6 | `2ef6170` | `data_snapshot.py`, `tools/fundamentals.py` | Verbose per-symbol vertical tables repeated headers/boilerplate 14–60×; `data_status` printed ~130 `OK` rows | Compact horizontal tables for benchmarks, prices, and watchlist; pre-compute 90d EPS revisions, deterioration flags, and prospective return; emit only non-`OK` rows in `data_status` | Verified on `2026-12-04` data: **Prices -71.7%** (45.2K → 12.8K chars), **Watchlist -90.8%** (96.8K → 8.9K chars), **Benchmarks -95%**, **Status -94%** |
+| 7 | `28d18f6`, `a6e824a` | `tools/peer_multiples.py`, `agents/fundamental_research_analyst.jsonc`, `task_profiles.yaml` | 18 full `fundamentals` calls (~36K chars, 3 turns) for peer P/E, EV/EBITDA, P/FCF | New batch `peer_multiples` tool (up to 30 symbols in 1 call, `t.info` only, ~80 chars/peer, cached 12h) | Replaces 18 calls / 3 turns with **1 call / 1 turn** (**-96%** peer tool tokens) |
+| 8 | `03165f5` | `hooks.py`, `agents/*.jsonc` | Redundant `events_calendar` tool on 3 agents; prompt-only research budgets exceeded (15–20 calls); un-truncated web scrapes | Remove `custom:events_calendar` from market, technical, and risk agents; enforce hard per-task search/scrape budgets and truncate web outputs (5K scrape / 6K search) in `hooks.py` | Prevents runaway search loops and giant scraped pages from multiplying across multi-turn prompts |
+| 9 | `1119206` | `crew.jsonc`, `guardrails.py`, `agent_profiles.yaml`, `task_profiles.yaml` | Misplaced `{data_track_record}` in `risk_assessment_task`; duplicate `{portfolio}`/`{watchlist}`/`{risk_profile}`; 45–50 empty rows in market news table | Remove `{data_track_record}` from risk; add compact `{held_symbols}`, `{watchlist_symbols}`, `{hurdle_return_pct}`; trim inapplicable backstory rules; list only symbols with material news in market table | Saves ~1.5K+ strong-model input tokens and cuts market report size passed to the action plan |
+| 10 | `6441bd1` | `chat/server.py`, `chat/stock_tools.py` | Unbounded raw JSON tool history in multi-turn chat; after-hours `1m` Yahoo fetches | Compact `role='tool'` payloads older than the latest 6 messages; skip `1m` intraday fetch outside US regular trading hours | Keeps long stock-chat sessions cheap and removes unnecessary off-hours Yahoo calls |
+
+---
+
+## Tuning knobs
+
+| Knob | Where | Default | Effect |
+|---|---|---|---|
+| `TOOL_BUDGETS=off` | `.env` / env | `on` | Disables hard per-task search/scrape caps in `hooks.py` (`TASK_TOOL_BUDGETS`) |
+| `MAX_TOOL_OUTPUT_CHARS` | `hooks.py` | `scrape: 5000, search: 6000` | Maximum characters retained per web scrape or search result |
+| `thinking_config` / `reasoning_effort` | `models.jsonc` | Gemini tier defaults: `fast`/`judge` → `LOW`, `research`/`strong` → `MEDIUM` | Override per provider or agent in `models.jsonc` (e.g. `{"model": "gemini/gemini-4-neon", "thinking_config": {"thinking_level": "HIGH"}}`) |
+| `MARKET_DATA_CACHE=off` | `.env` / env | `on` | Disables disk caching in `.cache/market_data/` (OHLCV, FRED, news, fundamentals, peer multiples) |
+| `GUARDRAIL_REVIEW=off` | `.env` / env | `on` | Skips remaining `LLMGuardrail` plain-English checks (deterministic checks in `guardrails.py` still run) |

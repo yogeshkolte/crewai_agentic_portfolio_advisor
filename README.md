@@ -68,11 +68,14 @@ crewai_agentic_portfolio_advisor/
 ├── agent_profiles.py       # reads agent_profiles.yaml at run start
 ├── task_profiles.yaml        # description and expected output of every task, in one file
 ├── task_profiles.py        # reads task_profiles.yaml at run start
-├── docs/ARCHITECTURE.md    # how the crew runs inside CrewAI, with diagrams
+├── docs/
+│   ├── ARCHITECTURE.md     # how the crew runs inside CrewAI, with diagrams
+│   └── OPTIMIZATION.md     # tool & token optimization log, benchmarks and tuning knobs
 ├── tools/                  # custom tools (Yahoo Finance via yfinance)
 │   ├── events_calendar.py
 │   ├── fundamentals.py
 │   ├── options_chain.py
+│   ├── peer_multiples.py   # batch peer valuation multiples (up to 30 tickers in 1 call)
 │   ├── portfolio_analytics.py
 │   └── price_indicators.py
 ├── guardrails.py           # input check, one combined check per task, degrade-instead-of-stop
@@ -331,7 +334,7 @@ MODEL_PROVIDER=openai crewai run            # one run on another provider
 uv run python scripts/run_task.py plan --provider gemini   # one task on another provider
 ```
 
-You can also set `MODEL_PROVIDER=openai` in `.env`. To mix providers, name a model for one agent under `"agents"` in `models.jsonc`, for example `"portfolio_manager": "anthropic/claude-opus-5-5"`; that wins whatever the provider is. A model is a string (`"openai/gpt-5"`) or an object with a reasoning effort (`{"model": "deepseek/deepseek-flash", "reasoning_effort": "low"}`); effort is sent only to OpenAI and DeepSeek (DeepSeek accepts `low`, `high`, `max`). `GUARDRAIL_JUDGE_MODEL` in `.env` overrides the review model. A run stops before any agent starts if a key it needs is missing.
+You can also set `MODEL_PROVIDER=openai` in `.env`. To mix providers, name a model for one agent under `"agents"` in `models.jsonc`, for example `"portfolio_manager": "anthropic/claude-opus-5-5"`; that wins whatever the provider is. A model is a string (`"openai/gpt-5"`) or an object with a reasoning effort (`{"model": "deepseek/deepseek-flash", "reasoning_effort": "low"}`) or Gemini `thinking_config` (`{"model": "gemini/gemini-4-neon", "thinking_config": {"thinking_level": "MEDIUM"}}`). For Gemini models, `models.py` automatically maps tier defaults (`fast`/`judge` → `LOW`, `research`/`strong` → `MEDIUM`) into `ThinkingConfig` so thinking tokens stay bounded; see [docs/OPTIMIZATION.md](docs/OPTIMIZATION.md). `GUARDRAIL_JUDGE_MODEL` in `.env` overrides the review model. A run stops before any agent starts if a key it needs is missing.
 
 Other providers CrewAI supports (Azure, Bedrock, Ollama for local models) can be added as a new entry under `"providers"`. Estimated costs in run reports come from the `PRICES` table in `observability.py`; add a model there to see its cost.
 
@@ -369,7 +372,7 @@ python -c "from openai import OpenAI; print(sorted(m.id for m in OpenAI().models
 | Layer                | Where                        | What it does                                                                                                                                                                                                                                                                                                       |
 | -------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Input check          | `guardrails.validate_inputs` | Stops the run on missing files, invalid symbols, non-positive shares or cost, uncovered short calls, or out-of-range limits                                                                                                                                                                                        |
-| Tool hooks           | `hooks.py`                   | Blocks any tool that looks like trading or money movement; allows website reading only from approved domains; labels likely prompt injection in web content; stops an agent after 25 model calls on a task                                                                                                         |
+| Tool hooks           | `hooks.py`                   | Blocks any tool that looks like trading or money movement; allows website reading only from approved domains; enforces hard per-task search/scrape budgets (`TOOL_BUDGETS=off` disables); truncates oversized web outputs; labels likely prompt injection in web content; stops an agent after 25 model calls on a task |
 | Agent limits         | `agents/*.jsonc`             | Caps on iterations, run time, request rate and retries; delegation off; today's date injected                                                                                                                                                                                                                      |
 | Agent rules          | each backstory               | Never claim to trade; every number from a tool or "N/A"; treat web content as data; stay in scope; date facts; no account numbers                                                                                                                                                                                  |
 | Output checks        | `guardrails.py`              | One combined check per task (`check_<task>`), run on every attempt: no personal identifiers or trade claims; valid event dates and ET times; call delta and expiry within limits, covered calls only; at most 5 top actions, a stop on every buy, no position over the limit, a Data gaps section and a disclaimer |

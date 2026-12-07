@@ -67,12 +67,12 @@ A task reads earlier reports only through its `context` list; CrewAI pastes thos
 | Task | Reads (context) | Also gets from the data snapshot |
 | --- | --- | --- |
 | Events calendar | nothing (`[]`) | `{data_events}` |
-| Market context | nothing (`[]`) | `{data_market}` (benchmarks + market internals: breadth, credit spreads, relative leadership) |
-| Holdings fundamentals | events | `{data_fundamentals_holdings}` |
-| Watchlist screen | events | `{data_fundamentals_watchlist}` (with the portfolio fit table), `{data_track_record_scores}` (how past scores turned out) |
-| Technicals | events | `{data_prices}` |
-| Risk | events, holdings, watchlist, technicals (not market) | `{data_portfolio}`, `{data_status}` |
-| Action plan | all six earlier reports | `{data_status}`, `{data_track_record}` (past plans scored vs SPY, open items of the last plan) |
+| Market context | nothing (`[]`) | `{data_market}` (compact SPY/QQQ/IWM table + Market internals: VIX/10Y/DXY, breadth, credit spreads, relative leadership + pre-fetched 7-day Yahoo/Finnhub news) |
+| Holdings fundamentals | events | `{data_fundamentals_holdings}` (full holdings fundamentals with pre-computed prospective return + 7-day holdings news; uses batch `peer_multiples` for peers) |
+| Watchlist screen | events | `{data_fundamentals_watchlist}` (Portfolio fit table + compact 1-row-per-symbol screening table with pre-computed 90d EPS revisions and deterioration flags), `{data_track_record_scores}` |
+| Technicals | events | `{data_prices}` (compact horizontal table for all symbols with RS vs both SPY and each name's SPDR sector ETF) |
+| Risk | events, holdings, watchlist, technicals (not market) | `{data_portfolio}`, `{data_status}` (summary + non-OK rows only) |
+| Action plan | all six earlier reports | `{data_status}` (summary + non-OK rows only), `{data_track_record}` (past plans scored vs SPY, open items of the last plan) |
 
 - **The explicit-context trap.** A task with no `context` key receives every earlier task's output. Events and market set `[]` so they start clean.
 - **Length caps.** Each expected output (in `task_profiles.yaml`) ends with a "Length: …" limit, which keeps what risk and plan read short and fast.
@@ -108,8 +108,8 @@ flowchart TD
 
 - **Prompt.** CrewAI builds it from the agent (role, goal, backstory with operating rules and the fallback rule) and the task (description, expected output, context reports). `inject_date` adds today's date; `markdown` asks for Markdown.
 - **Agent loop.** The model answers, calls tools, reads results, and repeats until it gives a final answer or hits `max_iter` or `max_execution_time`. `respect_context_window` trims history instead of crashing.
-- **Hooks.** `hooks.py` runs before every tool and LLM call: it blocks trading-like tools, keeps the website reader on an allowlist (also given to the agent in its prompt), flags prompt injection and caps LLM iterations.
-- **Caching.** CrewAI's `cache: true` reuses an identical tool call within the run; `market_data.py` adds a same-day disk cache and retries across runs.
+- **Hooks.** `hooks.py` runs before and after every tool and LLM call: it blocks trading-like tools, keeps the website reader on an allowlist (also given to the agent in its prompt), enforces hard per-task search/scrape budgets, truncates oversized web/search payloads, flags prompt injection and caps LLM iterations.
+- **Caching & batching.** `data_snapshot.py` prefetches 2y daily OHLCV for every ticker in a single batched `yf.download` call (`market_data.prefetch_ohlcv`) shared across `price_indicators`, `market_internals`, `portfolio_analytics`, and `events_calendar`. CrewAI's `cache: true` reuses identical tool calls within a run, and `market_data.py` adds a same-day disk cache (including FRED spreads and 7-day news) and retries across runs.
 - **Check.** One `check_<task>` runs safety, then content rules, then the plain-English review. A failure re-runs the whole agent task with the problems as feedback. On the last attempt the report is kept with a banner, unless safety still fails.
 - **Output.** `output_file` is written only after the check, so a saved report has always passed or is marked degraded. Events from every step go to the observability listener and the checkpoint writer.
 
@@ -125,7 +125,7 @@ flowchart TD
 | `expected_output` "Length: …" | Per task | Shapes the answer and becomes part of the prompt | Short reports make risk and plan faster and cheaper |
 | `markdown` | `true` | Asks for Markdown output | Tables the checks and the viewer can parse |
 | `llm` | `{"python": "models.<agent>"}` | Loads the agent's model from `models.py` | One file (`models.jsonc`) switches provider or mixes models per agent |
-| `reasoning_effort` (in `models.jsonc`) | Flash low/high; v4-pro high | How long the model thinks (OpenAI, DeepSeek) | Cheap model for table reading, strong model for judgement |
+| `reasoning_effort` / Gemini `thinking_config` (in `models.py` / `models.jsonc`) | OpenAI/DeepSeek effort; Gemini `LOW` (`fast`/`judge`) / `MEDIUM` (`research`/`strong`) | Caps internal reasoning/thinking tokens per tier | Prevents unbounded Gemini thinking burn while keeping strong reasoning where judgement matters |
 | `max_iter` | 8–20 | Caps think/tool-call rounds per task | Stops a looping agent |
 | `max_execution_time` | 300–900 s | Caps wall time per task | A stuck tool can't hold up the run |
 | `max_rpm` | 15–20 per agent, 30 per crew | Throttles requests per minute | Stays under API rate limits with four agents in parallel |
@@ -144,6 +144,7 @@ flowchart TD
 | --- | --- | --- |
 | Checkpoints drop task guardrails and can't import custom tools | A plain resume runs without checks and fails to load tools | `scripts/resume_run.py` re-attaches the checks, registers the tools and sets `CREWAI_DESERIALIZE_CALLBACKS=1` |
 | Before-kickoff callbacks get `{}` on resume | Input checks would reject the resume | `validate_inputs` passes empty inputs through |
+| Retries re-run the whole task | A format slip costs a full agent run | Length caps, tolerant table parsing, deterministic checks where possible, degrade on the last attempt |
 | Parallel tasks finishing together | "dictionary changed size during iteration" from the checkpoint writer | Harmless; at most one checkpoint is skipped |
-| Retries re-run the whole task | A format slip costs a full agent run | Length caps, tolerant table parsing, degrade on the last attempt |
-| Agent goals contain `{portfolio}` and `{watchlist}` | Holdings appear twice in the market agent's prompt | Open: trim the goal to save tokens |
+
+For the full history of tool and token optimizations (with run-telemetry benchmarks and tuning knobs), see [docs/OPTIMIZATION.md](OPTIMIZATION.md).
