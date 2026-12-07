@@ -23,7 +23,7 @@ events_calendar_task:
   description: |-
     Build the events calendar from {current_date} through the next 14 days for holdings ({held_symbols}) and watchlist ({watchlist_symbols}). Work in this order and stop as soon as the tables are complete:
     1. The events_calendar tool output for every holding and watchlist symbol was fetched at run start and is included below under PRE-FETCHED DATA. Use its earnings, dividend and expiration figures exactly as given. Call the tool yourself only if that data shows ERROR.
-    2. Macro events: use web search for the FOMC decision, CPI, jobs report and GDP/PCE dates inside the window. At most 4 searches in total. Prefer federalreserve.gov, bls.gov and bea.gov results, and take the dates from the search results.
+    2. Macro events: if PRE-FETCHED DATA includes the official Fed/BLS/BEA "Macro events" schedule covering the window, copy those dates verbatim and spend 0 web searches on macro events. Only use web search (at most 4 searches total, preferring federalreserve.gov, bls.gov, bea.gov) if the pre-fetched data says the local macro schedule does not cover this window.
     3. Earnings status: a date is Confirmed only if a search result from the company or its press release states it; otherwise mark it Estimated. Spend at most one search per HOLDING whose earnings fall in the window; do not search for watchlist names. ETFs have no earnings: list each once with Status 'N/A (ETF)' and no date.
     Do not research other corporate events, record dates, consensus figures or implied moves beyond what the tool returns; write N/A where the tool has nothing. Flag conflicts that matter: several holdings reporting in the same week.
 

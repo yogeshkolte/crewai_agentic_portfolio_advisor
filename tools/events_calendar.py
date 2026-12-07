@@ -5,10 +5,12 @@ move), ex-dividend and pay dates, and standard monthly/quarterly options expirat
 Macro events (FOMC, CPI, jobs...) are NOT included; use web search for those.
 """
 
+import csv
 import math
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -29,6 +31,34 @@ except ImportError:  # the tool still works without it, just without those extra
 
 SOURCE = "Yahoo Finance via yfinance"
 ET = ZoneInfo("America/New_York")
+MACRO_CSV = Path(__file__).resolve().parent.parent / "data" / "macro_calendar.csv"
+
+
+def macro_events_in_window(start: date, end: date, csv_path: Path = MACRO_CSV) -> tuple[list[dict], Optional[date]]:
+    """Return scheduled US macro releases in [start, end] from data/macro_calendar.csv and its max date."""
+    if not csv_path.exists():
+        return [], None
+    rows, max_d = [], None
+    try:
+        with csv_path.open(newline="") as f:
+            for r in csv.DictReader(f):
+                try:
+                    d = date.fromisoformat((r.get("date") or "").strip())
+                except ValueError:
+                    continue
+                if max_d is None or d > max_d:
+                    max_d = d
+                if start <= d <= end:
+                    rows.append({
+                        "date": d,
+                        "time_et": (r.get("time_et") or "N/A").strip(),
+                        "event": (r.get("event") or "").strip(),
+                        "source": (r.get("source") or "official schedule").strip(),
+                    })
+    except Exception:
+        return [], None
+    rows.sort(key=lambda x: (x["date"], x["time_et"]))
+    return rows, max_d
 
 
 class EventsCalendarInput(BaseModel):
@@ -252,7 +282,18 @@ class EventsCalendarTool(BaseTool):
         out += [f"| {d} | {k} |" for d, k in third_fridays(today, end)]
         out.append("Note: if a third Friday is a market holiday, expiration moves to Thursday.")
 
+        macro, macro_max = macro_events_in_window(today, end)
+        out.append("\n### Macro events (official Fed/BLS/BEA schedule)")
+        if macro_max and macro_max >= end:
+            if macro:
+                out.append("| Date | Time ET | Event | Source |\n|---|---|---|---|")
+                out += [f"| {m['date']} | {m['time_et']} | {m['event']} | {m['source']} |" for m in macro]
+            else:
+                out.append("No scheduled FOMC, CPI, Employment, or GDP/PCE releases in this window.")
+            out.append(f"Schedule covers through {macro_max}: use these dates directly without searching FOMC/CPI/Jobs/GDP/PCE.")
+        else:
+            out.append("Local macro calendar does not cover this window; use web search for FOMC, CPI, jobs, and GDP/PCE dates.")
+
         if errors:
             out.append("\n### Errors\n" + "\n".join(f"- {e}" for e in errors))
-        out.append("\nNot included: macro events (FOMC, CPI, PPI, jobs, GDP, PCE) and record dates. Use web search for these.")
         return "\n".join(out)
