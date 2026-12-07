@@ -88,6 +88,7 @@ crewai_agentic_portfolio_advisor/
 ├── ui/app.py               # report viewer (uv run streamlit run ui/app.py)
 ├── hooks.py                # blocks trading tools, limits websites, flags prompt injection
 ├── data/
+│   ├── macro_calendar.csv      # official US Fed/BLS/BEA macro release schedule (Dec 2026–2027)
 │   ├── portfolio.example.csv
 │   ├── watchlist.example.csv
 │   └── cash.example.csv
