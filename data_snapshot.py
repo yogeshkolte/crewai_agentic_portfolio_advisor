@@ -69,8 +69,10 @@ def _status(out: str) -> str:
     return "OK"
 
 
-# Diversification score per watchlist name, computed by portfolio_fit() (read by guardrails.watchlist_scores).
+# Diversification score and Yahoo sector per watchlist name, computed by portfolio_fit()
+# (read by guardrails.assemble_watchlist_report and guardrails.watchlist_scores).
 FIT: dict[str, int] = {}
+FIT_SECTOR: dict[str, str] = {}
 
 
 # Map Yahoo Finance sector names to their SPDR sector ETF so technicals get RS vs sector ETF
@@ -110,6 +112,7 @@ def portfolio_fit(held: list[str], watched: list[str], results: dict[str, str], 
     """
     import guardrails  # table helpers; already loaded, since guardrails calls build()
     FIT.clear()
+    FIT_SECTOR.clear()
     weights = {}
     for r in guardrails._table_with(results.get("Portfolio analytics", ""), "symbol", "weight") or []:
         weights[guardrails._col(r, "symbol").upper()] = guardrails._num(guardrails._col(r, "weight")) or 0.0
@@ -144,6 +147,7 @@ def portfolio_fit(held: list[str], watched: list[str], results: dict[str, str], 
         if same:
             score = min(score, 2)
         FIT[s] = score
+        FIT_SECTOR[s] = sec
         lines.append(f"| {s} | {sec} | {ind} | {w:.1f}% | {', '.join(same) or '-'} | {score} |")
     return "\n".join(lines)
 
@@ -343,6 +347,7 @@ def _safe_fit(held, watched, results, max_sector_pct) -> str:
     except Exception as e:  # noqa: BLE001 - the screener can still score fit itself
         log.warning("Portfolio fit table failed: %s", e)
         FIT.clear()
+        FIT_SECTOR.clear()
         return f"Portfolio fit table: N/A (failed: {e}). Score Diversification yourself from the portfolio sector weights."
 
 

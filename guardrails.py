@@ -1049,7 +1049,83 @@ def _stamp(result, problems: list, attempts: int) -> str:
     return banner + _text(result)
 
 
-def _run_task_checks(result, checks: list, review: str | None = None):
+def _replace_table(text: str, cols: tuple[str, ...], new_table: str) -> str:
+    """Replace the first markdown table whose headers match `cols` with `new_table`."""
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines) - 1:
+        head, sep = lines[i].strip(), lines[i + 1].strip()
+        if "|" in head and "-" in sep and _SEP.match(sep):
+            headers = [re.sub(r"[*_`]", "", h).strip().lower() for h in _cells(head)]
+            end = i + 2
+            while end < len(lines) and "|" in lines[end] and lines[end].strip():
+                end += 1
+            if end > i + 2 and all(any(alt in h for alt in c.split("/") for h in headers) for c in cols):
+                return "\n".join(lines[:i] + new_table.splitlines() + lines[end:])
+            i = end
+        else:
+            i += 1
+    return text
+
+
+def _fit_meta() -> tuple[dict[str, int], dict[str, str]]:
+    try:
+        import data_snapshot
+        return data_snapshot.FIT, data_snapshot.FIT_SECTOR
+    except Exception:  # noqa: BLE001
+        return {}, {}
+
+
+def assemble_watchlist_report(text: str) -> str:
+    """Deterministically attach Sector & Diversification, sum Total, sort, and assign Rank.
+
+    Lets watchlist_screener output only its 7 judgement columns in any order (eliminating
+    arithmetic/sorting reasoning tokens and retries) while saving the exact standard
+    11-column ranked table for track_record.py, risk_manager, portfolio_manager and ui/app.py.
+    """
+    cols = ("symbol/ticker", "quality", "valuation", "catalyst", "verdict")
+    table = _table_with(text, *cols)
+    if not table:
+        return text
+    fit_scores, fit_sectors = _fit_meta()
+    parsed = []
+    seen: set[str] = set()
+    for r in table:
+        sym = _symbol_cell(r)
+        if not sym or sym in seen:
+            continue
+        q, v, c = _num(_col(r, "quality")), _num(_col(r, "valuation")), _num(_col(r, "catalyst"))
+        if any(x is None or x not in (1, 2, 3, 4, 5) for x in (q, v, c)):
+            return text  # let watchlist_scores report the exact invalid score
+        seen.add(sym)
+        div = fit_scores.get(sym)
+        if div is None:
+            d_raw = _num(_col(r, "diversification"))
+            div = int(d_raw) if d_raw in (1, 2, 3, 4, 5) else 3
+        sec = fit_sectors.get(sym) or _col(r, "sector") or "N/A"
+        qi, vi, ci, di = int(q), int(v), int(c), int(div)
+        total = qi + vi + ci + di
+        read = _col(r, "value read/read") or "N/A"
+        verdict = _col(r, "verdict") or "Keep watching"
+        rationale = _col(r, "rationale") or ""
+        parsed.append((total, qi, sym, sec, qi, vi, read, ci, di, verdict, rationale))
+
+    if not parsed:
+        return text
+    parsed.sort(key=lambda x: (-x[0], -x[1], x[2]))
+    out_lines = [
+        "| Rank | Symbol | Sector | Quality 1–5 | Valuation 1–5 | Value read | Catalyst 1–5 | Diversification 1–5 | Total | Verdict | Rationale |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for rank, (total, _qi, sym, sec, q, v, read, c, d, verdict, rationale) in enumerate(parsed, 1):
+        out_lines.append(f"| {rank} | {sym} | {sec} | {q} | {v} | {read} | {c} | {d} | {total} | {verdict} | {rationale} |")
+    assembled = _replace_table(text, cols, "\n".join(out_lines))
+    if not re.search(r"(?i)not (a measure of )?business quality", assembled):
+        assembled = "Diversification scores fit with the current portfolio, not business quality.\n\n" + assembled
+    return assembled
+
+
+def _run_task_checks(result, checks: list, review: str | None = None, transform=None):
     task = getattr(result, "name", None) or "task"
     with _attempts_lock:
         _attempts[task] = _attempts.get(task, 0) + 1
@@ -1057,22 +1133,37 @@ def _run_task_checks(result, checks: list, review: str | None = None):
     final = attempt >= _RETRIES.get(task, 3) + 1
 
     token = _SAVE_REJECTED.set(False)  # save once below, not once per rule
+    transformed_text: str | None = None
     try:
         safety = _problems(safety_check, result)
+        target = result
+        if not safety and transform is not None:
+            raw = _text(result)
+            new_raw = transform(raw)
+            if new_raw != raw:
+                transformed_text = new_raw
+                # Preserve .name on a lightweight proxy so _save_rejected / LLMGuardrail work cleanly.
+                class _Out:
+                    def __init__(self, r, n):
+                        self.raw = r
+                        self.name = n
+                    def __str__(self):
+                        return self.raw
+                target = _Out(new_raw, task)
         problems = list(safety)
         for check in checks:
-            problems += _problems(check, result)
+            problems += _problems(check, target)
         if not problems and review:
-            problems += _review(result, review)
+            problems += _review(target, review)
     finally:
         _SAVE_REJECTED.reset(token)
 
     if not problems:
-        return True, result
-    _save_rejected(result, problems)
+        return True, (transformed_text if transformed_text is not None else result)
+    _save_rejected(target, problems)
     if final and not safety:
         _glog.warning("%s accepted as DEGRADED after %d attempts: %s", task, attempt, "; ".join(problems)[:400])
-        return True, _stamp(result, problems, attempt)
+        return True, _stamp(target, problems, attempt)
     return False, "Fix these problems and return the full corrected output:\n- " + "\n- ".join(problems)
 
 
@@ -1117,7 +1208,12 @@ def check_holdings_fundamentals(result):
 
 
 def check_watchlist_screen(result):
-    return _run_task_checks(result, [no_questions, watchlist_complete, watchlist_shortlist_size, watchlist_scores], REVIEW_WATCHLIST)
+    return _run_task_checks(
+        result,
+        [no_questions, watchlist_complete, watchlist_shortlist_size, watchlist_scores],
+        REVIEW_WATCHLIST,
+        transform=assemble_watchlist_report,
+    )
 
 
 def check_technicals(result):

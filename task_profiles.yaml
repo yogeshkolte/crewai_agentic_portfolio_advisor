@@ -92,10 +92,10 @@ watchlist_screening_task:
     2. Valuation: is it undervalued, not just cheap? Compare the multiples (forward P/E, EV/EBITDA, FCF yield, PEG) with the company's growth and its estimate revisions. A low multiple on falling revenue or EPS, shrinking margins or estimates being cut is "Cheap for a reason": score it 2 or lower, never 4 or 5, however low the multiple.
     3. Catalyst: a dated event or trend in the next few months that could re-rate it (earnings from the events calendar, product cycle, estimate upgrades); 1 if there is none.
     Second, as an addition to this portfolio:
-    4. Diversification: already computed for every name in the Portfolio fit table at the top of the PRE-FETCHED DATA (5 = a sector the portfolio does not hold; 4 = held, under half the sector limit; 3 = held, room under the limit; 2 = sector near the limit, or the same industry as a holding; 1 = sector over the limit). Copy its Sector and Diversification exactly.
+    4. Diversification: already computed for every name in the Portfolio fit table at the top of the PRE-FETCHED DATA (5 = a sector the portfolio does not hold; 4 = held, under half the sector limit; 3 = held, room under the limit; 2 = sector near the limit, or the same industry as a holding; 1 = sector over the limit). Do NOT copy Sector or Diversification or compute/sort Total yourself—Python automatically attaches Sector and Diversification, sums Total = Quality + Valuation + Catalyst + Diversification, ranks, and sorts your table. Still factor Diversification into which 3–5 names you mark Shortlist (avoid shortlisting names in over-limit sectors unless exceptional; never shortlist a Cheap for a reason name or one already held).
     Diversification measures fit with this portfolio, not business quality: never lower the Quality score because of overlap.
-    Total = the sum of the four scores (4–20). Rank by Total, highest first; break ties by Quality. Shortlist the top 3–5 names worth deeper technical review, but never a name marked Cheap for a reason or one already held. Recommend removing names whose thesis no longer holds.
-    Cover every name in the Portfolio fit table: one row each, no exceptions, Cheap for a reason names included. Names you already hold are left out; the holdings review covers them. This is an unattended batch run: nobody can answer questions, so never ask for confirmation or offer a shorter version; return the complete table.
+    Recommend removing names whose thesis no longer holds.
+    Cover every name in the Portfolio fit table: one row each, no exceptions, Cheap for a reason names included (any row order is fine; Python sorts by Total). Names you already hold are left out; the holdings review covers them. This is an unattended batch run: nobody can answer questions, so never ask for confirmation or offer a shorter version; return the complete table.
 
     PRE-FETCHED DATA (fundamentals tool for each watchlist name, fetched at run start; call the tool only for a name missing here or showing ERROR):
     {data_fundamentals_watchlist}
@@ -105,9 +105,9 @@ watchlist_screening_task:
 
   expected_output: |-
     1. One line under the title: "Diversification scores fit with the current portfolio, not business quality."
-    2. A ranked table with one row for every name in the Portfolio fit table (Rank | Symbol | Sector | Quality 1–5 | Valuation 1–5 | Value read Undervalued/Fair/Rich/Cheap for a reason | Catalyst 1–5 | Diversification 1–5 | Total | Verdict Shortlist/Keep watching/Remove | Rationale), sorted by Total. Scores are whole numbers; write the symbol alone in the Symbol column. The Rationale is one short sentence naming the evidence behind the valuation read (e.g. "10x forward but EPS estimates cut 8%"); for Keep watching rows a few words are enough.
+    2. A compact scoring table with one row for every name in the Portfolio fit table, in any order (Symbol | Quality 1–5 | Valuation 1–5 | Value read Undervalued/Fair/Rich/Cheap for a reason | Catalyst 1–5 | Verdict Shortlist/Keep watching/Remove | Rationale). Python automatically attaches Sector, Diversification, Total, and Rank and sorts descending by Total. Scores are whole numbers; write the symbol alone in the Symbol column. The Rationale is one short phrase naming the evidence behind the valuation read (e.g. "10x fwd P/E but EPS cut 8%").
     3. A short "Cheap for a reason" list: the names with low multiples that were not ranked as attractive, and why (write None if there are none).
-    Length: under 250 words outside the table.
+    Length: under 200 words outside the table.
 
 technical_analysis_task:
   description: |-
