@@ -8,8 +8,6 @@ Why this exists alongside tools/fundamentals.py:
     This batch tool fetches only `t.info` for up to 30 comma-separated peers in ONE
     tool call and returns a compact ~80-char/row table (~95% fewer tokens, 1 turn).
 """
-from __future__ import annotations
-
 import math
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
