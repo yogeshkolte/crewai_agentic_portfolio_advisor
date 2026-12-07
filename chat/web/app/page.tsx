@@ -1,165 +1,223 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import {
-  CopilotChat,
-  CopilotKitProvider,
-  UseAgentUpdate,
-  useAgent,
-  useConfigureSuggestions,
-  useDefaultRenderTool,
-} from "@copilotkit/react-core/v2";
-import "@copilotkit/react-core/v2/styles.css";
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../components/api";
+import { ChatTab } from "../components/ChatTab";
+import { OptionsTab } from "../components/OptionsTab";
+import { PlanTab } from "../components/PlanTab";
+import { PortfolioTab } from "../components/PortfolioTab";
+import { ReportsTab } from "../components/ReportsTab";
+import type {
+  AppSettings,
+  CashAccount,
+  Holding,
+  OptionsItem,
+  RunSummary,
+  WatchlistItem,
+} from "../components/types";
 
-const AGENT = "stock_chat";
+type TabId = "plan" | "portfolio" | "options" | "reports" | "chat";
 
-// What each agent tool fetches, for the status line and the tool rows.
-const TOOL_LABEL: Record<string, string> = { get_quote: "price", get_news: "news" };
+const NAV_ITEMS: { id: TabId; icon: string; label: string }[] = [
+  { id: "plan", icon: "⚡", label: "Plan" },
+  { id: "portfolio", icon: "💼", label: "Portfolio" },
+  { id: "options", icon: "🎯", label: "Options" },
+  { id: "reports", icon: "📊", label: "Reports" },
+  { id: "chat", icon: "💬", label: "Chat" },
+];
 
-type ToolCall = { id: string; function: { name: string; arguments: string } };
-type ChatMessage = { role: string; content?: unknown; toolCalls?: ToolCall[]; toolCallId?: string };
+export default function HomePage() {
+  const [tab, setTab] = useState<TabId>("plan");
+  const [holdings, setHoldings] = useState<Holding[]>([]);
+  const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
+  const [optionsList, setOptionsList] = useState<OptionsItem[]>([]);
+  const [cashAccounts, setCashAccounts] = useState<CashAccount[]>([]);
+  const [cashTotal, setCashTotal] = useState(0);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [runs, setRuns] = useState<RunSummary[]>([]);
+  const [latestPlanRun, setLatestPlanRun] = useState<RunSummary | null>(null);
+  const [latestOptionsRun, setLatestOptionsRun] = useState<RunSummary | null>(null);
+  const [activeRun, setActiveRun] = useState<RunSummary | null>(null);
+  const [spotlightSymbol, setSpotlightSymbol] = useState("");
+  const [authUser, setAuthUser] = useState<{ auth_mode: string; email?: string } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-function symbolOf(args: unknown): string {
-  if (typeof args === "string") {
+  const loadAll = useCallback(async () => {
     try {
-      args = JSON.parse(args);
-    } catch {
-      return "";
+      const [h, w, o, c, s, r, lp, lo] = await Promise.all([
+        api.getHoldings(),
+        api.getWatchlist(),
+        api.getOptions(),
+        api.getCash(),
+        api.getSettings(),
+        api.getRuns(),
+        api.getLatestRun("full_crew"),
+        api.getLatestRun("options_desk"),
+      ]);
+      setHoldings(h.items);
+      setWatchlist(w.items);
+      setOptionsList(o.items);
+      setCashAccounts(c.items);
+      setCashTotal(c.total);
+      setSettings(s);
+      setRuns(r.items);
+      setLatestPlanRun(lp.run);
+      // Options report may come from either an options_desk run or a full_crew run with options enabled
+      setLatestOptionsRun(lo.run || (lp.run?.reports?.options ? lp.run : null));
+      const running = r.items.find((x) => ["queued", "fetching", "running"].includes(x.status)) || null;
+      setActiveRun(running);
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : String(e));
     }
-  }
-  const s = (args as { symbol?: unknown } | null)?.symbol;
-  return typeof s === "string" ? s.toUpperCase() : "";
-}
-
-/** "AAPL price and news" from the tool calls still waiting for a result. */
-function describe(calls: ToolCall[]): string {
-  const bySymbol = new Map<string, string[]>();
-  for (const c of calls) {
-    const sym = symbolOf(c.function.arguments) || "the stock";
-    const what = TOOL_LABEL[c.function.name] ?? c.function.name;
-    bySymbol.set(sym, [...(bySymbol.get(sym) ?? []), what]);
-  }
-  return [...bySymbol].map(([sym, what]) => `${sym} ${what.join(" and ")}`).join(", ");
-}
-
-/** What the agent is doing right now, worked out from this turn's messages. */
-function phase(messages: ChatMessage[]): string {
-  const lastUser = messages.map((m) => m.role).lastIndexOf("user");
-  const turn = messages.slice(lastUser + 1);
-  const answered = new Set(turn.filter((m) => m.role === "tool").map((m) => m.toolCallId));
-  const pending = turn.flatMap((m) => m.toolCalls ?? []).filter((c) => !answered.has(c.id));
-  if (pending.length) return `Getting ${describe(pending)}…`;
-  const last = turn[turn.length - 1];
-  if (last?.role === "assistant" && typeof last.content === "string" && last.content.trim()) return "Writing the answer…";
-  if (answered.size) return "Reading the results…";
-  return "Thinking…";
-}
-
-/** Replaces CopilotKit's small pulsing dot: a spinner, what's happening, and the seconds so far. */
-function StatusLine() {
-  const { agent } = useAgent({
-    agentId: AGENT,
-    updates: [UseAgentUpdate.OnMessagesChanged, UseAgentUpdate.OnRunStatusChanged],
-  });
-  const [started] = useState(() => Date.now());
-  const [now, setNow] = useState(started);
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
   }, []);
-  const secs = Math.floor((now - started) / 1000);
-  return (
-    <div className="status" role="status" aria-live="polite">
-      <span className="spinner" aria-hidden="true" />
-      <span>{phase(agent.messages as unknown as ChatMessage[])}</span>
-      {secs > 0 && <span className="status-time">{secs}s</span>}
-    </div>
-  );
-}
 
-/** One line of the result, e.g. "189.40 USD, +1.25 (+0.66%) · 15:59 EDT". */
-function summarize(name: string, result: string | undefined): { ok: boolean; text: string } {
-  let r: Record<string, any>;
-  try {
-    r = JSON.parse(result ?? "");
-  } catch {
-    return { ok: true, text: "done" };
-  }
-  if (r.error) return { ok: false, text: String(r.error) };
-  if (name === "get_quote") {
-    if (r.price == null) return { ok: false, text: "no price available" };
-    const sign = (n: number) => (n > 0 ? "+" : "");
-    const change = r.change != null ? `, ${sign(r.change)}${r.change.toFixed(2)} (${sign(r.change_pct)}${r.change_pct}%)` : "";
-    const time = typeof r.as_of_et === "string" ? ` · ${r.as_of_et.slice(11)}` : "";
-    return { ok: true, text: `${Number(r.price).toFixed(2)} ${r.currency ?? ""}${change}${time}` };
-  }
-  if (name === "get_news") {
-    const n = Array.isArray(r.articles) ? r.articles.length : 0;
-    return n
-      ? { ok: true, text: `${n} article${n === 1 ? "" : "s"} today${r.source ? ` (${r.source})` : ""}` }
-      : { ok: true, text: "no articles today; using the most recent ones" };
-  }
-  return { ok: true, text: "done" };
-}
+  useEffect(() => {
+    loadAll();
+    fetch("/api/auth/me")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setAuthUser(d))
+      .catch(() => {});
+  }, [loadAll]);
 
-/** A row per tool call in the conversation: spinner while it runs, then a one-line result. */
-function ToolRow(props: { name: string; parameters: unknown; status: string; result: string | undefined }) {
-  const sym = symbolOf(props.parameters);
-  const what = `${sym ? sym + " " : ""}${TOOL_LABEL[props.name] ?? props.name}`;
-  if (props.status !== "complete") {
-    return (
-      <div className="tool-row">
-        <span className="spinner" aria-hidden="true" />
-        <span>Getting {what}…</span>
-      </div>
-    );
-  }
-  const { ok, text } = summarize(props.name, props.result);
-  return (
-    <div className={`tool-row ${ok ? "" : "tool-row-error"}`}>
-      <span className="tool-icon" aria-hidden="true">{ok ? "✓" : "!"}</span>
-      <span className="tool-what">{what}</span>
-      <span className="tool-result">{text}</span>
-    </div>
-  );
-}
+  // Poll active run every 4 seconds until completed/failed
+  useEffect(() => {
+    if (!activeRun || !["queued", "fetching", "running"].includes(activeRun.status)) return;
+    const id = setInterval(async () => {
+      try {
+        const res = await api.getRun(activeRun.id);
+        setActiveRun(res.run);
+        if (!["queued", "fetching", "running"].includes(res.run.status)) {
+          loadAll();
+        }
+      } catch {
+        /* ignore transient poll error */
+      }
+    }, 4000);
+    return () => clearInterval(id);
+  }, [activeRun, loadAll]);
 
-function StockChat() {
-  // Example questions shown before the first message.
-  useConfigureSuggestions({
-    available: "before-first-message",
-    consumerAgentId: AGENT,
-    suggestions: [
-      { title: "Apple today", message: "How is AAPL doing today?" },
-      { title: "NVDA price", message: "What's NVDA trading at right now?" },
-      { title: "Microsoft news", message: "Any news about Microsoft today?" },
-    ],
-  });
-  // Show the agent's price/news lookups in the conversation (otherwise they're invisible).
-  useDefaultRenderTool({ render: (p) => <ToolRow {...p} /> });
+  function handleJumpToSymbol(symbol: string) {
+    setSpotlightSymbol(symbol);
+    setTab("reports");
+  }
 
   return (
-    <CopilotChat
-      agentId={AGENT}
-      className="chat"
-      messageView={{ cursor: StatusLine }}
-      labels={{
-        chatInputPlaceholder: "Ask about a ticker, e.g. TSLA price and news",
-      }}
-    />
-  );
-}
+    <div className="app-shell">
+      {/* Desktop Sidebar */}
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-dot" />
+          <div>
+            <div className="brand-title">Portfolio Advisor</div>
+            <div className="brand-sub">Personal Cloud Desk</div>
+          </div>
+        </div>
+        <nav className="side-nav">
+          {NAV_ITEMS.map((n) => (
+            <button
+              key={n.id}
+              className={`side-nav-btn ${tab === n.id ? "active" : ""}`}
+              onClick={() => setTab(n.id)}
+            >
+              <span>{n.icon}</span>
+              <span>{n.label}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="side-foot">
+          {activeRun && ["queued", "fetching", "running"].includes(activeRun.status) && (
+            <div className="badge badge-blue" style={{ marginBottom: 8 }}>
+              Running: {activeRun.status}
+            </div>
+          )}
+          {authUser?.auth_mode === "google" && (
+            <div className="row-between" style={{ marginBottom: 8 }}>
+              <span className="muted small-line">{authUser.email}</span>
+              <a href="/api/auth/logout" className="link-btn">Sign out</a>
+            </div>
+          )}
+          <div className="muted small-line">Research output, not investment advice.</div>
+        </div>
+      </aside>
 
-export default function Page() {
-  return (
-    <CopilotKitProvider runtimeUrl="/api/copilotkit">
-      <main className="page">
-        <header className="header">
-          <h1>Stock chat</h1>
-          <p>Today&apos;s price and news for any ticker. Information only, not investment advice.</p>
+      {/* Main Content */}
+      <div className="main-col">
+        <header className="mobile-header">
+          <div className="brand-inline">
+            <span className="brand-dot" />
+            <strong>Portfolio Advisor</strong>
+          </div>
+          <div className="row-gap">
+            {activeRun && ["queued", "fetching", "running"].includes(activeRun.status) && (
+              <span className="badge badge-blue">Running</span>
+            )}
+            <button className="btn-icon" onClick={loadAll} title="Refresh">↻</button>
+            {authUser?.auth_mode === "google" && (
+              <a href="/api/auth/logout" className="link-btn">Out</a>
+            )}
+          </div>
         </header>
-        <StockChat />
-      </main>
-    </CopilotKitProvider>
+
+        <main className="content-area">
+          {loadError && (
+            <div className="alert-banner alert-danger" style={{ marginBottom: 12 }}>
+              API connection error: {loadError} — start the Python backend with{" "}
+              <code>uv run uvicorn api.server:app --port 8000</code>.
+            </div>
+          )}
+
+          {tab === "plan" && (
+            <PlanTab
+              run={latestPlanRun}
+              activeRun={activeRun}
+              settings={settings}
+              onRefresh={loadAll}
+              onRunStarted={(r) => setActiveRun(r)}
+              onJumpToSymbol={handleJumpToSymbol}
+            />
+          )}
+
+          {tab === "portfolio" && (
+            <PortfolioTab
+              holdings={holdings}
+              watchlist={watchlist}
+              cashAccounts={cashAccounts}
+              cashTotal={cashTotal}
+              settings={settings}
+              onRefresh={loadAll}
+            />
+          )}
+
+          {tab === "options" && (
+            <OptionsTab
+              items={optionsList}
+              latestOptionsRun={latestOptionsRun}
+              defaultProvider={settings?.model_provider || "gemini"}
+              onRefresh={loadAll}
+              onRunStarted={(r) => setActiveRun(r)}
+            />
+          )}
+
+          {tab === "reports" && <ReportsTab runs={runs} initialSpotlight={spotlightSymbol} />}
+
+          {tab === "chat" && <ChatTab heldSymbols={holdings.map((h) => h.symbol)} />}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Navigation */}
+      <nav className="bottom-nav" aria-label="Primary navigation">
+        {NAV_ITEMS.map((n) => (
+          <button
+            key={n.id}
+            className={`bottom-nav-btn ${tab === n.id ? "active" : ""}`}
+            onClick={() => setTab(n.id)}
+          >
+            <span className="bottom-icon">{n.icon}</span>
+            <span className="bottom-label">{n.label}</span>
+          </button>
+        ))}
+      </nav>
+    </div>
   );
 }

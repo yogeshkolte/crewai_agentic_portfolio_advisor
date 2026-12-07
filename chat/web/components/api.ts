@@ -1,0 +1,113 @@
+import type {
+  AppSettings,
+  BulkImportResult,
+  CashAccount,
+  Holding,
+  OptionsItem,
+  RunSummary,
+  WatchlistItem,
+} from "./types";
+
+const BASE = "/api/backend";
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers || {}),
+    },
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const err = await res.json();
+      msg = err?.detail?.errors?.join("; ") || err?.detail || err?.error || msg;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  // Holdings
+  getHoldings: () => req<{ items: Holding[] }>("/api/holdings"),
+  batchAddHoldings: (items: Record<string, unknown>[]) =>
+    req<{ items: Holding[] }>("/api/holdings/batch", { method: "POST", body: JSON.stringify({ items }) }),
+  batchDeleteHoldings: (symbols: string[]) =>
+    req<{ removed: string[]; items: Holding[] }>("/api/holdings/batch", {
+      method: "DELETE",
+      body: JSON.stringify({ symbols }),
+    }),
+  importHoldings: (mode: "add" | "replace", csvText: string, dryRun: boolean) =>
+    req<BulkImportResult & { items?: Holding[] }>("/api/holdings/import", {
+      method: "POST",
+      body: JSON.stringify({ mode, dry_run: dryRun, csv_text: csvText }),
+    }),
+
+  // Watchlist
+  getWatchlist: () => req<{ items: WatchlistItem[] }>("/api/watchlist"),
+  batchAddWatchlist: (items: Record<string, unknown>[]) =>
+    req<{ items: WatchlistItem[] }>("/api/watchlist/batch", { method: "POST", body: JSON.stringify({ items }) }),
+  batchDeleteWatchlist: (symbols: string[]) =>
+    req<{ removed: string[]; items: WatchlistItem[] }>("/api/watchlist/batch", {
+      method: "DELETE",
+      body: JSON.stringify({ symbols }),
+    }),
+  importWatchlist: (mode: "add" | "replace", csvText: string, dryRun: boolean) =>
+    req<BulkImportResult & { items?: WatchlistItem[] }>("/api/watchlist/import", {
+      method: "POST",
+      body: JSON.stringify({ mode, dry_run: dryRun, csv_text: csvText }),
+    }),
+
+  // Options Desk
+  getOptions: () => req<{ items: OptionsItem[] }>("/api/options"),
+  batchAddOptions: (items: Record<string, unknown>[]) =>
+    req<{ items: OptionsItem[] }>("/api/options/batch", { method: "POST", body: JSON.stringify({ items }) }),
+  batchDeleteOptions: (symbols: string[]) =>
+    req<{ removed: string[]; items: OptionsItem[] }>("/api/options/batch", {
+      method: "DELETE",
+      body: JSON.stringify({ symbols }),
+    }),
+  copyToOptions: (symbols: string[]) =>
+    req<{ items: OptionsItem[] }>("/api/options/copy-from", {
+      method: "POST",
+      body: JSON.stringify({ symbols }),
+    }),
+  importOptions: (mode: "add" | "replace", csvText: string, dryRun: boolean) =>
+    req<BulkImportResult & { items?: OptionsItem[] }>("/api/options/import", {
+      method: "POST",
+      body: JSON.stringify({ mode, dry_run: dryRun, csv_text: csvText }),
+    }),
+
+  // Cash & Settings
+  getCash: () => req<{ items: CashAccount[]; total: number }>("/api/cash"),
+  upsertCash: (label: string, amount: number) =>
+    req<{ items: CashAccount[]; total: number }>("/api/cash", {
+      method: "PUT",
+      body: JSON.stringify({ label, amount }),
+    }),
+  deleteCash: (label: string) =>
+    req<{ items: CashAccount[]; total: number }>(`/api/cash/${encodeURIComponent(label)}`, { method: "DELETE" }),
+  getSettings: () => req<AppSettings>("/api/settings"),
+  updateSettings: (patch: Partial<AppSettings>) =>
+    req<AppSettings>("/api/settings", { method: "PUT", body: JSON.stringify(patch) }),
+
+  // Runs, Reports & Checklist
+  getRuns: () => req<{ items: RunSummary[] }>("/api/runs"),
+  getLatestRun: (mode?: string) =>
+    req<{ run: RunSummary | null }>(`/api/runs/latest${mode ? `?mode=${encodeURIComponent(mode)}` : ""}`),
+  getRun: (runId: string) => req<{ run: RunSummary }>(`/api/runs/${encodeURIComponent(runId)}`),
+  startRun: (mode: "full_crew" | "options_desk", provider?: string) =>
+    req<{ run: RunSummary }>("/api/runs", { method: "POST", body: JSON.stringify({ mode, provider }) }),
+  toggleChecklist: (runId: string, idx: number, checked: boolean) =>
+    req<{ item: { index: number; label: string; checked: boolean } }>(
+      `/api/runs/${encodeURIComponent(runId)}/checklist/${idx}`,
+      { method: "PATCH", body: JSON.stringify({ checked }) }
+    ),
+  exportCsvUrl: (resource: "holdings" | "watchlist" | "options") => `${BASE}/api/${resource}/export.csv`,
+  htmlBriefingUrl: (runId: string) => `${BASE}/api/runs/${encodeURIComponent(runId)}/action-plan.html`,
+};
