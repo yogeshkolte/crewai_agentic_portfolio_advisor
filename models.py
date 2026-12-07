@@ -31,6 +31,7 @@ except ImportError:
 # API key each provider needs (any one of the names).
 KEYS = {
     "openai": ("OPENAI_API_KEY",),
+    "azure": ("AZURE_API_KEY", "OPENAI_API_KEY"),
     "deepseek": ("DEEPSEEK_API_KEY",),
     "anthropic": ("ANTHROPIC_API_KEY",),
     "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
@@ -41,14 +42,25 @@ INSTALL = {
     "gemini": ("google.genai", 'uv add "crewai[google-genai]"'),
 }
 # Providers that accept `reasoning_effort` directly on the CrewAI LLM object.
-_EFFORT = {"openai", "deepseek"}
-# Default thinking level per tier for Gemini models when neither `reasoning_effort` nor
-# `thinking_config` is set in models.jsonc. CrewAI auto-enables unbounded thinking for
-# Gemini 2.5+ when thinking_config is None (which caused ~70% of output tokens on
-# 2026-12-04 to be hidden thinking tokens, including 94% on plain-English reviews).
-_GEMINI_TIER_EFFORT = {"fast": "low", "judge": "low", "research": "medium", "strong": "medium"}
+_EFFORT = {"openai", "azure", "deepseek"}
+# Default reasoning/thinking effort per provider and tier when models.jsonc gives a plain
+# model string (no explicit `reasoning_effort`, `thinking_config`, `thinking`, or `extra_body`).
+# Prevents unbounded reasoning burn across all providers (e.g., 70% on Gemini, 60% on OpenAI,
+# 75-79% on DeepSeek in historical runs).
+_TIER_EFFORT: dict[str, dict[str, str]] = {
+    "gemini": {"fast": "low", "judge": "low", "research": "medium", "strong": "medium"},
+    "openai": {"fast": "low", "judge": "minimal", "research": "medium", "strong": "medium"},
+    "azure": {"fast": "low", "judge": "minimal", "research": "medium", "strong": "medium"},
+    "deepseek": {"fast": "low", "judge": "minimal", "research": "low", "strong": "high"},
+    # Anthropic extended thinking is off unless enabled; enable bounded thinking on strong tier only.
+    "anthropic": {"fast": "none", "judge": "none", "research": "none", "strong": "medium"},
+}
 _GEMINI_LEVEL = {"minimal": "MINIMAL", "low": "LOW", "medium": "MEDIUM", "high": "HIGH", "max": "HIGH"}
-_GEMINI_25_BUDGET = {"minimal": 0, "low": 1024, "medium": 4096, "high": 8192, "max": 12288}
+_GEMINI_25_BUDGET = {"none": 0, "minimal": 0, "low": 1024, "medium": 4096, "high": 8192, "max": 12288}
+# DeepSeek accepts only low, high, max (or extra_body={"thinking": {"type": "disabled"}} for none/minimal).
+_DEEPSEEK_EFFORT = {"low": "low", "medium": "low", "high": "high", "max": "max"}
+# Anthropic extended thinking token budgets (requires >= 1024 and max_tokens > budget_tokens).
+_ANTHROPIC_BUDGET = {"medium": 4096, "high": 8192, "max": 12288}
 
 _cache: dict = {}
 
@@ -72,6 +84,17 @@ def _as_spec(value) -> dict:
     return {"model": value} if isinstance(value, str) else dict(value)
 
 
+def _apply_tier_default(s: dict, tier: str) -> dict:
+    """Apply provider-specific default effort when no explicit thinking/effort setting is given."""
+    prov = _provider_of(s["model"])
+    has_explicit = any(k in s for k in ("reasoning_effort", "thinking_config", "thinking", "extra_body"))
+    if not has_explicit and prov in _TIER_EFFORT:
+        default = _TIER_EFFORT[prov].get(tier)
+        if default and default != "none":
+            s["reasoning_effort"] = default
+    return s
+
+
 def spec(agent: str) -> dict:
     """Model settings for one agent, e.g. {"model": "deepseek/deepseek-flash", "reasoning_effort": "low"}."""
     cfg, prov = _config(), provider()
@@ -85,18 +108,15 @@ def spec(agent: str) -> dict:
         if tier is None:
             raise ValueError(f"models.jsonc: no tier for agent '{agent}'; add it under \"tiers\".")
         s = _as_spec(p[tier])
-    # Apply default Gemini thinking effort by tier unless explicitly configured.
-    if _provider_of(s["model"]) == "gemini" and "thinking_config" not in s and "reasoning_effort" not in s:
-        s["reasoning_effort"] = _GEMINI_TIER_EFFORT.get(tier or "strong", "medium")
-    return s
+    return _apply_tier_default(s, tier or "strong")
 
 
 def judge_spec() -> dict:
     if os.getenv("GUARDRAIL_JUDGE_MODEL"):
-        return {"model": os.environ["GUARDRAIL_JUDGE_MODEL"], "reasoning_effort": "low"}
-    s = _as_spec(_config()["providers"][provider()]["judge"])
-    s.setdefault("reasoning_effort", "low")
-    return s
+        s = {"model": os.environ["GUARDRAIL_JUDGE_MODEL"]}
+    else:
+        s = _as_spec(_config()["providers"][provider()]["judge"])
+    return _apply_tier_default(s, "judge")
 
 
 def _provider_of(model: str) -> str:
@@ -106,7 +126,7 @@ def _provider_of(model: str) -> str:
 def _gemini_thinking_config(model: str, effort: str | None, raw_cfg: dict | None):
     """Build google.genai.types.ThinkingConfig for Gemini 2.5+ models.
 
-    Gemini 3+/4 models use `thinking_level` (LOW/MEDIUM/HIGH); Gemini 2.5 uses `thinking_budget`.
+    Gemini 3+/4 models use `thinking_level` (MINIMAL/LOW/MEDIUM/HIGH); Gemini 2.5 uses `thinking_budget`.
     Explicit `thinking_config` dicts in models.jsonc are passed straight through.
     """
     from google.genai import types
@@ -120,7 +140,7 @@ def _gemini_thinking_config(model: str, effort: str | None, raw_cfg: dict | None
     ver = float(m.group(1)) if m else 3.0
     key = effort.lower()
     if ver >= 3.0:
-        level = _GEMINI_LEVEL.get(key, "LOW")
+        level = "MINIMAL" if key == "none" else _GEMINI_LEVEL.get(key, "LOW")
         return types.ThinkingConfig(thinking_level=level, include_thoughts=False)
     if ver >= 2.5:
         budget = _GEMINI_25_BUDGET.get(key, 1024)
@@ -128,10 +148,58 @@ def _gemini_thinking_config(model: str, effort: str | None, raw_cfg: dict | None
     return None
 
 
+def _anthropic_thinking_config(effort: str | None, raw_cfg: dict | None) -> dict | None:
+    """Translate effort into Anthropic's `thinking` dict (None keeps extended thinking disabled)."""
+    if isinstance(raw_cfg, dict):
+        # Omit thinking entirely when disabled to avoid CrewAI serializing budget_tokens=None.
+        return None if raw_cfg.get("type") == "disabled" else dict(raw_cfg)
+    if not effort:
+        return None
+    budget = _ANTHROPIC_BUDGET.get(effort.lower())
+    return {"type": "enabled", "budget_tokens": budget} if budget else None
+
+
+def _translate_provider_params(s: dict) -> dict:
+    """Translate unified `reasoning_effort` / provider thinking knobs into CrewAI LLM kwargs."""
+    out = dict(s)
+    prov = _provider_of(out["model"])
+    effort = out.get("reasoning_effort")
+    raw_tc = out.pop("thinking_config", None)
+    raw_th = out.pop("thinking", None)
+
+    if prov == "gemini":
+        out.pop("reasoning_effort", None)
+        tc = _gemini_thinking_config(out["model"], effort, raw_tc)
+        if tc is not None:
+            out["thinking_config"] = tc
+    elif prov == "deepseek":
+        key = str(effort).lower() if effort else None
+        if key in ("none", "minimal"):
+            out.pop("reasoning_effort", None)
+            eb = dict(out.get("extra_body") or {})
+            eb.setdefault("thinking", {"type": "disabled"})
+            out["extra_body"] = eb
+        elif key:
+            out["reasoning_effort"] = _DEEPSEEK_EFFORT.get(key, "low")
+    elif prov == "anthropic":
+        out.pop("reasoning_effort", None)
+        th = _anthropic_thinking_config(effort, raw_th)
+        if th is not None:
+            out["thinking"] = th
+            # Anthropic requires max_tokens > budget_tokens when extended thinking is enabled.
+            if out.get("max_tokens") is not None and out["max_tokens"] <= th.get("budget_tokens", 0):
+                out["max_tokens"] = th["budget_tokens"] + 4096
+    elif prov in _EFFORT:
+        if str(effort).lower() == "none":
+            out.pop("reasoning_effort", None)
+    else:
+        out.pop("reasoning_effort", None)
+    return out
+
+
 def make_llm(s: dict):
-    """Build a CrewAI LLM, translating effort into Gemini thinking_config where applicable."""
+    """Build a CrewAI LLM, translating effort/thinking settings for every supported provider."""
     from crewai import LLM
-    s = dict(s)
     prov = _provider_of(s["model"])
     if prov in INSTALL:
         module, cmd = INSTALL[prov]
@@ -139,15 +207,7 @@ def make_llm(s: dict):
             __import__(module)
         except ImportError:
             raise RuntimeError(f"{s['model']} needs an extra package. Run: {cmd}") from None
-    effort = s.get("reasoning_effort")
-    raw_tc = s.pop("thinking_config", None)
-    if prov not in _EFFORT:
-        s.pop("reasoning_effort", None)
-    if prov == "gemini":
-        tc = _gemini_thinking_config(s["model"], effort, raw_tc)
-        if tc is not None:
-            s["thinking_config"] = tc
-    return LLM(**s)
+    return LLM(**_translate_provider_params(s))
 
 
 def missing_keys() -> list:
@@ -175,22 +235,36 @@ def __getattr__(agent: str):
     return _cache[agent]
 
 
+def _describe_thinking(s: dict) -> str | None:
+    """Human-readable summary of the effective reasoning/thinking setting for `models.py` CLI."""
+    prov = _provider_of(s["model"])
+    effort = str(s.get("reasoning_effort", "")).lower() or None
+    if prov == "gemini":
+        if s.get("thinking_config"):
+            return f"thinking={s['thinking_config']}"
+        if effort:
+            lvl = "MINIMAL" if effort == "none" else _GEMINI_LEVEL.get(effort, effort.upper())
+            return f"thinking={lvl}"
+        return None
+    if prov == "deepseek":
+        if (s.get("extra_body") or {}).get("thinking", {}).get("type") == "disabled" or effort in ("none", "minimal"):
+            return "thinking=disabled"
+        return f"effort={_DEEPSEEK_EFFORT.get(effort, effort)}" if effort else None
+    if prov == "anthropic":
+        th = _anthropic_thinking_config(effort, s.get("thinking"))
+        return f"thinking=budget:{th['budget_tokens']}" if th else "thinking=off"
+    if prov in _EFFORT:
+        return f"effort={effort}" if effort and effort != "none" else None
+    return None
+
+
 def _show() -> None:
     cfg = _config()
     print(f"Provider: {provider()}" + ("  (from MODEL_PROVIDER)" if os.getenv("MODEL_PROVIDER") else "  (from models.jsonc)"))
     print(f"Choices: {', '.join(cfg['providers'])}\n")
     rows = [(a, spec(a)) for a in cfg["tiers"]] + [("plain-English reviews", judge_spec())]
     for agent, s in rows:
-        prov = _provider_of(s["model"])
-        if prov in _EFFORT:
-            note = s.get("reasoning_effort")
-        elif prov == "gemini":
-            tc = s.get("thinking_config")
-            note = (f"thinking={tc}" if tc else
-                    f"thinking={_GEMINI_LEVEL.get(str(s.get('reasoning_effort', '')).lower(), s.get('reasoning_effort'))}"
-                    if s.get("reasoning_effort") else None)
-        else:
-            note = None
+        note = _describe_thinking(s)
         print(f"  {agent:30} {s['model']}" + (f" ({note})" if note else ""))
     problems = missing_keys()
     print("\nAPI keys: " + ("all set" if not problems else "\n  " + "\n  ".join(problems)))
