@@ -139,14 +139,23 @@ def _price(model: str):
 
 
 def _usage(u: dict | None) -> tuple[int, int, int, int]:
-    """Normalize OpenAI/Anthropic usage dicts to (input, cached input, output, reasoning)."""
+    """Normalize OpenAI/Anthropic/Gemini usage dicts to (input, cached input, output, reasoning).
+
+    CrewAI's native Gemini client reports input tokens under ``prompt_token_count`` (not
+    ``prompt_tokens`` / ``input_tokens``) and thinking tokens under ``reasoning_tokens``
+    (already included in ``completion_tokens``). Missing ``prompt_token_count`` caused
+    every Gemini run to report 0 input tokens and understate costs.
+    """
     u = u or {}
-    inp = u.get("prompt_tokens") or u.get("input_tokens") or 0
-    out = u.get("completion_tokens") or u.get("output_tokens") or 0
+    inp = u.get("prompt_tokens") or u.get("input_tokens") or u.get("prompt_token_count") or 0
     cached = ((u.get("prompt_tokens_details") or {}).get("cached_tokens")
-              or u.get("cached_prompt_tokens") or u.get("cache_read_input_tokens") or 0)
+              or u.get("cached_prompt_tokens") or u.get("cache_read_input_tokens")
+              or u.get("cached_content_token_count") or 0)
     reasoning = ((u.get("completion_tokens_details") or {}).get("reasoning_tokens")
-                 or u.get("reasoning_tokens") or 0)
+                 or u.get("reasoning_tokens") or u.get("thoughts_token_count") or 0)
+    out = u.get("completion_tokens") or u.get("output_tokens") or 0
+    if not out and u.get("candidates_token_count"):
+        out = int(u["candidates_token_count"]) + int(reasoning)
     return int(inp), int(cached), int(out), int(reasoning)
 
 
@@ -197,7 +206,9 @@ class RunRecorder(BaseEventListener):
                 cost = None
                 if price:
                     p_in, p_cached, p_out = price
-                    cost = ((inp - cached) * p_in + cached * p_cached + out * p_out) / 1_000_000
+                    # Guard against providers reporting cached > input (or missing input) producing negative cost.
+                    uncached = max(0, inp - cached)
+                    cost = (uncached * p_in + cached * p_cached + out * p_out) / 1_000_000
                 s = _llm[name]
                 s["calls"] += 1
                 s["in"] += inp; s["cached"] += cached; s["out"] += out; s["reasoning"] += reasoning
@@ -430,16 +441,18 @@ def _summary() -> str:
     end = datetime.now()
     total = (end - _run["start"]).total_seconds() if _run["start"] else 0
     tasks = sorted(set(_task_start) | set(_llm), key=lambda n: _task_start.get(n, end))
-    tot = {"calls": 0, "in": 0, "cached": 0, "out": 0, "cost": 0.0, "known": True}
+    tot = {"calls": 0, "in": 0, "cached": 0, "out": 0, "reasoning": 0, "cost": 0.0, "known": True}
 
     rows = []
     for name in tasks:
         s = _llm[name]
         dur = ((_task_end.get(name, end) - _task_start[name]).total_seconds() if name in _task_start else 0)
-        tot["calls"] += s["calls"]; tot["in"] += s["in"]; tot["cached"] += s["cached"]; tot["out"] += s["out"]
+        tot["calls"] += s["calls"]; tot["in"] += s["in"]; tot["cached"] += s["cached"]
+        tot["out"] += s["out"]; tot["reasoning"] += s["reasoning"]
         tot["cost"] += s["cost"]; tot["known"] &= s["cost_known"]
         rows.append((name, dur, s))
 
+    reason_note = f" ({tot['reasoning']:,} reasoning)" if tot["reasoning"] else ""
     lines = [
         f"# Run report: {_run['start']:%Y-%m-%d %H:%M}",
         "",
@@ -447,7 +460,7 @@ def _summary() -> str:
         f"**LLM provider:** {_run.get('provider') or 'unknown'}  ",
         f"**Duration:** {_fmt_secs(total)}  ",
         f"**Model calls:** {tot['calls']}  |  **Tokens:** {tot['in']:,} in ({tot['cached']:,} cached), "
-        f"{tot['out']:,} out  |  **Estimated cost:** {_fmt_cost(tot['cost'], tot['known'])}  ",
+        f"{tot['out']:,} out{reason_note}  |  **Estimated cost:** {_fmt_cost(tot['cost'], tot['known'])}  ",
         f"**Tool calls:** {sum(t['calls'] + t['errors'] for t in _tools.values())} "
         f"({sum(t['errors'] for t in _tools.values())} errors)  |  "
         f"**Guardrail failures:** {len(_guard_fails)}  |  **Blocked by hooks:** {len(_blocks)}  ",
@@ -457,12 +470,13 @@ def _summary() -> str:
         lines += ["", f"**Error:** {_short(_run['error'], 1000)}"]
 
     lines += ["", "## Tasks", "",
-              "| Task | Agent | Model | Status | Time | Model calls | Input tokens | Output tokens | Est. cost | Tool calls | Guardrail fails |",
+              "| Task | Agent | Model | Status | Time | Model calls | Input tokens | Output (reasoning) | Est. cost | Tool calls | Guardrail fails |",
               "|---|---|---|---|---|---|---|---|---|---|---|"]
     for name, dur, s in rows:
+        out_cell = f"{s['out']:,} ({s['reasoning']:,})" if s["reasoning"] else f"{s['out']:,}"
         lines.append(
             f"| {name} | {_task_agent.get(name, '')} | {', '.join(sorted(s['models'])) or '-'} | "
-            f"{_task_status.get(name, '-')} | {_fmt_secs(dur)} | {s['calls']} | {s['in']:,} | {s['out']:,} | "
+            f"{_task_status.get(name, '-')} | {_fmt_secs(dur)} | {s['calls']} | {s['in']:,} | {out_cell} | "
             f"{_fmt_cost(s['cost'], s['cost_known'])} | {_tool_calls_by_task.get(name, 0)} | {_guard_fails_by_task.get(name, 0)} |")
 
     timed = [r for r in rows if r[0] in _task_start]
