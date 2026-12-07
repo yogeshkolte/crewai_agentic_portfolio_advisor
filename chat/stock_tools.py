@@ -44,6 +44,14 @@ def _num(x):
 # Price
 # ---------------------------------------------------------------------------
 
+def _is_us_regular_hours(now_et: datetime) -> bool:
+    """True during US equity regular session (Mon-Fri, 09:30-16:15 ET; 15m buffer for delayed bars)."""
+    if now_et.weekday() >= 5:
+        return False
+    mins = now_et.hour * 60 + now_et.minute
+    return 9 * 60 + 30 <= mins <= 16 * 60 + 15
+
+
 def _fetch_quote(sym: str) -> str:
     import yfinance as yf
 
@@ -55,12 +63,14 @@ def _fetch_quote(sym: str) -> str:
     prev_close = _num(bars["Close"].iloc[-2]) if len(bars) > 1 else None
 
     price, price_time = _num(last_bar["Close"]), bars.index[-1]
-    try:  # latest regular-session minute, for a live price during market hours
-        intraday = t.history(period="1d", interval="1m", prepost=False)
-        if intraday is not None and not intraday.empty:
-            price, price_time = _num(intraday["Close"].iloc[-1]), intraday.index[-1]
-    except Exception:  # noqa: BLE001 - the daily bar is good enough
-        pass
+    now = datetime.now(ET)
+    if _is_us_regular_hours(now):
+        try:  # latest regular-session minute, only fetched during market hours
+            intraday = t.history(period="1d", interval="1m", prepost=False)
+            if intraday is not None and not intraday.empty:
+                price, price_time = _num(intraday["Close"].iloc[-1]), intraday.index[-1]
+        except Exception:  # noqa: BLE001 - the daily bar is good enough
+            pass
 
     info = {}
     try:
@@ -72,7 +82,6 @@ def _fetch_quote(sym: str) -> str:
 
     as_of = price_time.to_pydatetime()
     as_of = as_of.astimezone(ET) if as_of.tzinfo else as_of.replace(tzinfo=ET)
-    now = datetime.now(ET)
     change = (price - prev_close) if price is not None and prev_close else None
     out = {
         "symbol": sym,

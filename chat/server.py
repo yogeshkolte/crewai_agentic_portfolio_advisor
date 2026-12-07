@@ -38,6 +38,24 @@ from chat import stock_tools  # noqa: E402
 log = logging.getLogger("stock_chat")
 ET = ZoneInfo("America/New_York")
 MAX_TOOL_ROUNDS = 4  # model -> tools -> model ... at most this many times per question
+KEEP_RECENT_TOOL_MSGS = 6  # keep full raw JSON tool payloads only for the most recent messages
+
+
+def _compact_history(messages: list[dict], keep_recent: int = KEEP_RECENT_TOOL_MSGS) -> list[dict]:
+    """Return a copy of `messages` with older raw `role='tool'` payloads compacted.
+
+    The assistant's earlier replies already summarize those quotes/headlines; dropping
+    stale tool JSON prevents multi-turn chat sessions from re-billing old news payloads
+    on every subsequent turn.
+    """
+    cutoff = max(0, len(messages) - keep_recent)
+    out = []
+    for i, m in enumerate(messages):
+        if i < cutoff and m.get("role") == "tool" and len(str(m.get("content", ""))) > 200:
+            out.append({**m, "content": "[Earlier tool output omitted to save tokens; re-call tool if fresh data is needed.]"})
+        else:
+            out.append(m)
+    return out
 
 SYSTEM = """You are a stock market assistant in a chat window. The user names a company or a ticker \
 symbol; you report today's price and today's news about that company.
@@ -98,7 +116,7 @@ class StockChatFlow(Flow[CopilotKitState]):
             response = await copilotkit_stream(
                 await acompletion(
                     **_llm_kwargs(),
-                    messages=[system, *self.state.messages],
+                    messages=[system, *_compact_history(self.state.messages)],
                     tools=tools,
                     # On the last round, force a written answer so the turn always ends.
                     tool_choice="none" if last_round else "auto",
