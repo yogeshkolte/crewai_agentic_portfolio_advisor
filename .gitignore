@@ -10,6 +10,9 @@ output/
 data/portfolio.csv
 data/watchlist.csv
 data/cash.csv
+data/advisor.db
+data/advisor.db-wal
+data/advisor.db-shm
 data/track_record/
 .venv/
 .backup_*/
