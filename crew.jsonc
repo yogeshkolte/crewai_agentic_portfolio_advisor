@@ -11,6 +11,7 @@
     "watchlist_screener",
     "technical_analyst",
     "options_income_strategist",
+    "options_strategist",
     "risk_manager",
     "portfolio_manager"
   ],
@@ -41,10 +42,12 @@
     "portfolio_file": "data/portfolio.csv",     // symbol, shares, avg_cost, sector, option_type, strike, expiry, contracts
     "watchlist_file": "data/watchlist.csv",     // symbol, reason
     "cash_file": "data/cash.csv",               // account, amount: cash in dollars per account (summed); label accounts, no account numbers
+    "options_file": "data/options.csv",         // symbol[, bias, max_risk, target_dte, notes] for dedicated Options Strategy Desk
     "portfolio": "(loaded from portfolio_file)",
     "watchlist": "(loaded from watchlist_file)",
     "held_symbols": "(derived from portfolio_file)",      // compact ticker list for tasks that don't need shares/cost
     "watchlist_symbols": "(derived from watchlist_file)", // compact non-held ticker list
+    "options_symbols": "(derived from options_file)",     // ticker list for options_strategy_task (when enabled)
     "hurdle_return_pct": "10%",                           // extracted from risk_profile for holdings valuation check
     "events_days": 14,                          // look-ahead for the events calendar; keep equal to the events task's "next N days"
     "cash": "(loaded from cash_file)",          // total cash in dollars, for the risk check's cash-vs-minimum test
@@ -59,6 +62,7 @@
     "data_track_record": "(computed at run start)",
     "data_track_record_scores": "(computed at run start)",
     "data_status": "(fetched at run start)",
+    "data_options": "(fetched when options_strategy_task is enabled)",
     // Each task's description and expected output, filled from task_profiles.yaml at run start.
     "description_events_calendar_task": "(from task_profiles.yaml)", "expected_output_events_calendar_task": "(from task_profiles.yaml)",
     "description_market_context_task": "(from task_profiles.yaml)", "expected_output_market_context_task": "(from task_profiles.yaml)",
@@ -66,6 +70,7 @@
     "description_watchlist_screening_task": "(from task_profiles.yaml)", "expected_output_watchlist_screening_task": "(from task_profiles.yaml)",
     "description_technical_analysis_task": "(from task_profiles.yaml)", "expected_output_technical_analysis_task": "(from task_profiles.yaml)",
     "description_covered_call_task": "(from task_profiles.yaml)", "expected_output_covered_call_task": "(from task_profiles.yaml)",
+    "description_options_strategy_task": "(from task_profiles.yaml)", "expected_output_options_strategy_task": "(from task_profiles.yaml)",
     "description_risk_assessment_task": "(from task_profiles.yaml)", "expected_output_risk_assessment_task": "(from task_profiles.yaml)",
     "description_portfolio_action_plan_task": "(from task_profiles.yaml)", "expected_output_portfolio_action_plan_task": "(from task_profiles.yaml)",
     // Each agent's goal and backstory, filled from agent_profiles.yaml at run start.
@@ -77,6 +82,7 @@
     "goal_risk_manager": "(from agent_profiles.yaml)", "backstory_risk_manager": "(from agent_profiles.yaml)",
     "goal_portfolio_manager": "(from agent_profiles.yaml)", "backstory_portfolio_manager": "(from agent_profiles.yaml)",
     "goal_options_income_strategist": "(from agent_profiles.yaml)", "backstory_options_income_strategist": "(from agent_profiles.yaml)",
+    "goal_options_strategist": "(from agent_profiles.yaml)", "backstory_options_strategist": "(from agent_profiles.yaml)",
     // Also read by guardrails.py, which enforces these numbers on the outputs.
     "risk_profile": {
       "max_position_pct": 10,
@@ -193,6 +199,20 @@
       "guardrail_max_retries": 3
     },
     END COVERED CALLS DISABLED */
+
+    /* OPTIONS STRATEGIST DISABLED: run python3 scripts/toggle_options_strategist.py on to include in crewai run (or run `uv run python options_strategist.py` standalone anytime)
+    {
+      "name": "options_strategy_task",
+      "agent": "options_strategist",
+      "async_execution": true,
+      "description": "{description_options_strategy_task}",
+      "expected_output": "{expected_output_options_strategy_task}",
+      "markdown": true,
+      "output_file": "output/{file_date}_08_options_strategies.md",
+      "guardrails": [{"python": "guardrails.check_options_strategy"}],
+      "guardrail_max_retries": 2
+    },
+    END OPTIONS STRATEGIST DISABLED */
 
     {
       "name": "risk_assessment_task",
