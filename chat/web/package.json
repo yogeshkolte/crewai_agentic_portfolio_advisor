@@ -13,7 +13,7 @@
     "@copilotkit/react-core": "1.83.0",
     "@copilotkit/runtime": "1.83.0",
     "hono": "4.13.14",
-    "next": "16.4.3",
+    "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
