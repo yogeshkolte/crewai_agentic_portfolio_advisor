@@ -38,15 +38,17 @@
   },
 
   "providers": {
-    // Key: DEEPSEEK_API_KEY (covered calls use OPENAI_API_KEY).
+    // Key: DEEPSEEK_API_KEY (plain-English reviews use OPENAI_API_KEY because DeepSeek rejects
+    // CrewAI LLMGuardrail's JSON-schema response_format with HTTP 400).
+    // deepseek-flash serves DeepSeek-V4.1-Flash-1017; deepseek-v4-pro serves DeepSeek-V4-Pro-0813.
     "deepseek": {
       "fast": {"model": "deepseek/deepseek-flash", "reasoning_effort": "low"},
-      "research": {"model": "deepseek/deepseek-flash", "reasoning_effort": "high"},
+      "research": {"model": "deepseek/deepseek-flash", "reasoning_effort": "low"},
       "strong": {"model": "deepseek/deepseek-v4-pro", "reasoning_effort": "high"},
-      "judge": {"model": "deepseek/deepseek-flash", "reasoning_effort": "minimal"},
+      "judge": {"model": "openai/gpt-5-mini", "reasoning_effort": "minimal"},
       "agents": {
         "events_calendar_clerk": {"model": "deepseek/deepseek-flash", "reasoning_effort": "minimal"},
-        "options_income_strategist": "openai/gpt-5"
+        "risk_manager": {"model": "deepseek/deepseek-v4-pro", "reasoning_effort": "low"}
       }
     },
     // Key: OPENAI_API_KEY. The settings the crew used before DeepSeek.
