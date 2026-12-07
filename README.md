@@ -71,13 +71,14 @@ crewai_agentic_portfolio_advisor/
 ├── docs/
 │   ├── ARCHITECTURE.md     # how the crew runs inside CrewAI, with diagrams
 │   └── OPTIMIZATION.md     # tool & token optimization log, benchmarks and tuning knobs
-├── tools/                  # custom tools (Yahoo Finance via yfinance)
+├── tools/                  # custom tools (Yahoo Finance via yfinance + Markdown web reader)
 │   ├── events_calendar.py
 │   ├── fundamentals.py
 │   ├── options_chain.py
 │   ├── peer_multiples.py   # batch peer valuation multiples (up to 30 tickers in 1 call)
 │   ├── portfolio_analytics.py
-│   └── price_indicators.py
+│   ├── price_indicators.py
+│   └── web_reader.py       # trafilatura HTML-to-Markdown article reader (replaces ScrapeWebsiteTool)
 ├── guardrails.py           # input check, one combined check per task, degrade-instead-of-stop
 ├── data_snapshot.py        # fetches all market data once at run start
 ├── market_internals.py     # breadth, credit spreads (FRED), relative leadership for the market briefing

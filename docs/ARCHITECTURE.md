@@ -8,7 +8,7 @@ How CrewAI loads and runs the eight agents, how data flows between tasks, and wh
 
 1. **Load the crew.** `crewai.project.crew_loader.load_crew` reads `crew.jsonc` (crew settings, inputs, risk profile, tasks) and each `agents/<name>.jsonc` (role, goal, backstory, model, tools, limits).
 2. **Build the agents.** Each agent's `"llm"` is a Python reference, `{"python": "models.<agent>"}`. CrewAI reads that attribute from `models.py`, which looks up the agent's tier and the chosen provider in `models.jsonc` and returns an `LLM` object. A `deepseek/...` model goes through CrewAI's OpenAI-compatible client to api.deepseek.com; Anthropic and Gemini use CrewAI's native clients. Because the model is picked at load time, `MODEL_PROVIDER=openai crewai run` switches every agent without editing a file.
-3. **Load the tools.** Each `custom:<name>` entry imports `tools/<name>.py` and takes the first `BaseTool` subclass in it. Built-in tools (web search, website reader) load by name.
+3. **Load the tools.** Each `custom:<name>` entry imports `tools/<name>.py` and takes the first `BaseTool` subclass in it (including `custom:web_reader`, which extracts clean Markdown articles via `trafilatura` instead of raw HTML chrome). Built-in tools (Serper web search) load by name.
 4. **Resolve Python references.** Every `{"python": "module.attr"}` (guardrails, before/after kickoff callbacks) is imported from the project root, so `guardrails.py`, `observability.py` and `hooks.py` sit beside `crew.jsonc`.
 5. **Kick off and exit.** With `CREWAI_DMN=1` in `.env`, CrewAI skips its full-screen display and input prompts, prints plain output, and the process ends when the action plan is saved.
 
