@@ -171,3 +171,32 @@ portfolio_action_plan_task:
     8. Pre-trade checklist (5–8 yes/no questions).
     9. Date to next review and what would trigger an earlier review.
     10. Data gaps: every DEGRADED report, every figure given as N/A, and every backup data source used (write None if there were none). Length: under 700 words outside the tables.
+
+options_strategy_task:
+  description: |-
+    As of {current_date}, design an actionable, institutional-grade options strategy report for every symbol in options.csv ({options_symbols}) following your `options-strategy-desk` skill.
+    Work directly from the PRE-FETCHED OPTIONS DOSSIER below (which already contains live spot, technical S/R, HV20/HV60/52w HV rank, ATM IV, IV/HV ratio, term structure, 25-delta skew, 1-sigma expected move, earnings/ex-dividend dates, US macro catalysts, share ownership, and curated Front/Core/Back/LEAPS call & put chains with Greeks and liquidity). Call `options_strategy_chain` ONLY if a symbol is missing or shows ERROR in the dossier.
+
+    For every symbol in ({options_symbols}):
+    1. Diagnose Volatility Regime (Rich / Fair / Cheap via IV vs HV20/HV60 & HV rank), Term Structure, Skew, and Technical Bias.
+    2. Run the Event/Dividend Gate (earnings date, ex-dividend early-assignment risk, FOMC/CPI overlap) and Liquidity Gate (bid/ask spread % and OI).
+    3. Select the single best Level 4 strategy (or `NO TRADE` if edge or liquidity is insufficient). Never recommend undefined-risk short options spanning earnings.
+    4. Provide exact trade legs copied verbatim from the dossier, net credit/debit, max profit, max loss (plus est. Reg-T margin & ±15% stress-test loss for undefined-risk trades), breakeven(s), POP, ROC & annualized return, net Greeks (Δ, Θ/day, Vega), contract sizing (respecting the 2% cash risk cap or `options.csv` max_risk), and concrete profit-target / stop / roll rules.
+
+    PRE-FETCHED OPTIONS DOSSIER:
+    {data_options}
+
+  expected_output: |-
+    A clean markdown report titled `# Options Strategy Desk — {current_date}` with:
+    1. `## 1. Strategy Summary Table` — one row per symbol in ({options_symbols}):
+       `| Symbol | Spot | Vol Regime (IV/HV) | Bias | Recommended Strategy | Risk Type | Expiry (DTE) | Net Credit/Debit | Max Risk / Margin | POP | Conviction |`
+       (Use `Defined`, `Undefined (L4)`, or `No Trade` for Risk Type; `H`, `M`, or `L` for Conviction.)
+    2. `## 2. Trade Blueprints` — one structured subsection (`### SYMBOL — Strategy Name`) per symbol with:
+       - **Setup & Edge** (2–3 concise bullets: vol regime/skew/term structure, technical S/R, event/dividend/liquidity gate).
+       - **Exact Legs Table** (`| Action | Qty | Expiry | Strike | Type | Mid | Sprd | Delta | OI |`) — or explicit trigger condition if `NO TRADE`.
+       - **Payoff, Margin & Net Greeks** (Net Credit/Debit, Max Profit, Max Loss, Breakeven(s), POP, ROC / Ann. ROC, Net Δ / Θ / Vega; plus Est. Margin & ±15% Stress Loss if Level 4 undefined-risk).
+       - **Management Plan** (Profit Target, Stop / Defense level, Roll/Adjustment rule).
+    3. `## 3. Macro & Event Conflicts` — short bullet list flagging any earnings, ex-div, or FOMC/CPI overlaps affecting the recommended expiries.
+    4. `## 4. Pre-Order Execution Checklist` — 5–6 concise `- [ ]` checks (limit orders at mid, live bid/ask width, earnings/ex-div verification, margin/risk-cap check).
+    5. End with: `This is research output, not investment advice. Verify live quotes and margin requirements before trading.`
+    Length: under 250 words of prose per symbol outside the tables.

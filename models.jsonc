@@ -33,6 +33,7 @@
     "risk_manager": "strong",
     "portfolio_manager": "strong",
     "options_income_strategist": "strong",
+    "options_strategist": "strong",
     // The always-running stock chat (chat/server.py): fast model for quick replies.
     "stock_chat": "fast"
   },

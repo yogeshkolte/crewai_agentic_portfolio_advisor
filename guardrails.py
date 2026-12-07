@@ -422,6 +422,27 @@ def validate_inputs(inputs: dict) -> dict:
             inputs[k] = (f"Not available: the data snapshot failed ({e}). "
                          "Fetch what you need with your tools and list it under data gaps.")
     _record_earnings(inputs.get("data_events", ""))
+
+    # Pre-fetch options.csv dossier only when options_strategy_task is enabled in crew.jsonc
+    # (keeps standard `crewai run` overhead at zero when the task is toggled off).
+    crew_raw = (ROOT / "crew.jsonc").read_text()
+    options_enabled = '"name": "options_strategy_task"' in _strip_jsonc(crew_raw)
+    if options_enabled:
+        try:
+            from tools.options_strategy_chain import build_options_dossier, load_options_csv
+            opt_path = ROOT / inputs.get("options_file", "data/options.csv")
+            opt_rows = load_options_csv(opt_path)
+            RUN_SYMBOLS["options"] = [r["symbol"] for r in opt_rows]
+            inputs["options_symbols"] = ", ".join(RUN_SYMBOLS["options"])
+            dossier, _ = build_options_dossier(opt_rows)
+            inputs["data_options"] = dossier
+        except Exception as e:  # noqa: BLE001
+            inputs["options_symbols"] = ""
+            inputs["data_options"] = f"Not available: options dossier failed ({e}). Use options_strategy_chain tool."
+    else:
+        inputs.setdefault("options_symbols", "")
+        inputs.setdefault("data_options", "(options_strategy_task is disabled)")
+
     task_profiles.fill_inputs(inputs)
     return inputs
 
@@ -1275,6 +1296,55 @@ def check_covered_calls(result):
 
 def check_risk(result):
     return _run_task_checks(result, [risk_dashboard_complete])
+
+
+def options_strategy_checks(result) -> Tuple[bool, Any]:
+    """Deterministic checks for options_strategy_task (standalone or crew run)."""
+    text = _text(result)
+    problems: list[str] = []
+    table = _table_with(text, "symbol/ticker", "strategy")
+    if not table:
+        problems.append(
+            "Include a Strategy Summary Table with columns Symbol, Recommended Strategy, Risk Type, Expiry, Max Risk / Margin, Conviction "
+            f"(tables found: {_headers_found(text)})."
+        )
+    else:
+        seen = {_symbol_cell(r) for r in table if _symbol_cell(r)}
+        expected = RUN_SYMBOLS.get("options") or []
+        missing = [s for s in expected if s not in seen]
+        if missing:
+            problems.append(f"Missing symbol(s) from options.csv in the Strategy Summary Table: {', '.join(missing)}.")
+        for r in table:
+            sym = _symbol_cell(r)
+            strat = _col(r, "strategy").lower()
+            risk_type = _col(r, "risk type/risk").lower()
+            if not sym or "no trade" in strat or "no trade" in risk_type:
+                continue
+            # Check Level 4 undefined-risk trades include stress test / margin info somewhere in report.
+            if "undefined" in risk_type or "l4" in risk_type or "naked" in strat or "strangle" in strat:
+                if not re.search(r"(?i)(margin|buying\s+power)", text):
+                    problems.append(f"{sym}: Level 4 undefined-risk strategy must state estimated margin / buying power.")
+                if not re.search(r"(?i)(stress|15%|2\s*[σs]|adverse)", text):
+                    problems.append(f"{sym}: Level 4 undefined-risk strategy must include a ±15% stress-test loss estimate.")
+            # Reject naked/undefined-risk short options spanning earnings.
+            exp_cell = _col(r, "expiry")
+            m_exp = re.search(r"20\d{2}-\d{2}-\d{2}", exp_cell)
+            earn_dt = RUN_EARNINGS.get(sym)
+            if m_exp and earn_dt and earn_dt <= m_exp.group(0):
+                if "undefined" in risk_type or "naked" in strat or "strangle" in strat:
+                    problems.append(
+                        f"{sym}: undefined-risk short option expiry {m_exp.group(0)} spans earnings ({earn_dt}); "
+                        "switch to defined-risk or choose an expiry before earnings."
+                    )
+    if "not investment advice" not in text.lower():
+        problems.append(
+            'End with: "This is research output, not investment advice. Verify live quotes and margin requirements before trading."'
+        )
+    return _fail(problems, result) if problems else (True, result)
+
+
+def check_options_strategy(result):
+    return _run_task_checks(result, [options_strategy_checks])
 
 
 def check_action_plan(result):

@@ -1,0 +1,20 @@
+// agents/options_strategist.jsonc
+{
+  "role": "Options Strategy Desk Director",
+  "goal": "{goal_options_strategist}",          // text in agent_profiles.yaml
+  "backstory": "{backstory_options_strategist}", // text in agent_profiles.yaml
+  "llm": {"python": "models.options_strategist"}, // model chosen in models.jsonc
+  "tools": ["custom:options_strategy_chain"],
+  "skills": ["skills"],
+
+  // --- Guardrails: execution limits ---
+  "allow_delegation": false,
+  "max_iter": 10,                    // data is pre-fetched; tool is fallback-only
+  "max_execution_time": 600,
+  "max_rpm": 20,
+  "max_retry_limit": 2,
+  "respect_context_window": true,
+  "inject_date": true,
+  "date_format": "%Y-%m-%d",
+  "verbose": true
+}
