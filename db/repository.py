@@ -115,6 +115,17 @@ def options_to_dict(o: OptionsWatchlistItem) -> dict[str, Any]:
     }
 
 
+def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
+    """Format a datetime as an unambiguous UTC ISO-8601 string with trailing 'Z' (handles SQLite naive UTC)."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z")
+
+
 def run_to_dict(r: Run, include_reports: bool = False) -> dict[str, Any]:
     d: dict[str, Any] = {
         "id": r.id,
@@ -122,8 +133,8 @@ def run_to_dict(r: Run, include_reports: bool = False) -> dict[str, Any]:
         "provider": r.provider,
         "status": r.status,
         "current_step": r.current_step,
-        "started_at": r.started_at.isoformat() if r.started_at else None,
-        "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+        "started_at": _iso_utc(r.started_at),
+        "finished_at": _iso_utc(r.finished_at),
         "duration_sec": r.duration_sec,
         "est_cost_usd": r.est_cost_usd,
         "tokens_in": r.tokens_in,

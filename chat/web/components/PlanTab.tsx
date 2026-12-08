@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { api } from "./api";
+import { api, formatLocalDateTime } from "./api";
 import { actionBadgeClass, convictionBadgeClass, renderInline } from "./MarkdownView";
 import type { AppSettings, RunSummary } from "./types";
 
@@ -77,6 +77,7 @@ export function PlanTab({ run, activeRun, settings, onRefresh, onRunStarted, onJ
           {run && (
             <div className="meta-row">
               <span className="badge badge-blue">{run.provider}</span>
+              {run.started_at && <span className="muted">{formatLocalDateTime(run.started_at)}</span>}
               {run.duration_sec != null && <span className="muted">{Math.round(run.duration_sec)}s</span>}
               {run.est_cost_usd != null && <span className="muted">${run.est_cost_usd.toFixed(3)}</span>}
               <a className="link-btn" href={api.htmlBriefingUrl(run.id)} target="_blank" rel="noreferrer">

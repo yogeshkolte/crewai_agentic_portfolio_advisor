@@ -45,6 +45,15 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   }
 }
 
+export function formatLocalDateTime(iso: string | null | undefined, fallback = ""): string {
+  if (!iso) return fallback;
+  const normalized = /[zZ]|[+-]\d{2}:\d{2}$/.test(iso) ? iso : `${iso}Z`;
+  const d = new Date(normalized);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace("T", " ");
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export type BootstrapPayload = {
   holdings: Holding[];
   watchlist: WatchlistItem[];

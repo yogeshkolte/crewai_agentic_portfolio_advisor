@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api } from "./api";
+import { api, formatLocalDateTime } from "./api";
 import { MarkdownView } from "./MarkdownView";
 import type { RunSummary, TrimDbResult } from "./types";
 
@@ -134,7 +134,7 @@ export function ReportsTab({ runs, initialSpotlight = "", onRefresh }: Props) {
           <select className="input" value={selectedRunId} onChange={(e) => setSelectedRunId(e.target.value)}>
             {runs.map((r) => (
               <option key={r.id} value={r.id}>
-                {(r.started_at || r.id).slice(0, 16).replace("T", " ")} · {r.mode} · {r.provider} · {r.status}
+                {formatLocalDateTime(r.started_at, r.id)} · {r.mode} · {r.provider} · {r.status}
                 {r.est_cost_usd != null ? ` · $${r.est_cost_usd.toFixed(3)}` : ""}
               </option>
             ))}

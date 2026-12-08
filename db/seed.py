@@ -11,7 +11,7 @@ import csv
 import json
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -167,13 +167,30 @@ def import_run_dir(
     if run_id in existing_runs and not force:
         return False
     try:
-        started = datetime.strptime(run_dir.name, "%Y-%m-%d_%H%M%S").replace(tzinfo=timezone.utc)
+        # output/runs/<YYYY-MM-DD_HHMMSS> folders are named in local wall-clock time (observability.py);
+        # convert to true UTC so CLI runs and Web App runs share one consistent UTC timeline.
+        local_tz = datetime.now().astimezone().tzinfo
+        started = datetime.strptime(run_dir.name, "%Y-%m-%d_%H%M%S").replace(tzinfo=local_tz).astimezone(timezone.utc)
     except ValueError:
         return False
 
     summary_p = run_dir / "summary.md"
     summary_md = summary_p.read_text(encoding="utf-8", errors="replace") if summary_p.exists() else ""
     meta = _parse_summary_meta(summary_md) if summary_md else {"status": "completed", "provider": "gemini"}
+    dur_sec = meta.get("duration_sec")
+    finished = started + timedelta(seconds=float(dur_sec)) if dur_sec is not None else started
+
+    # Skip importing output/runs/<ts> as a duplicate `local-*` row if a Web/Worker `run-*`
+    # with the same provider already exists within ±120s of this folder's timestamp.
+    if not force:
+        for existing in repo.list_runs(session, limit=200):
+            if existing["id"].startswith("run-") and existing.get("started_at"):
+                try:
+                    ex_dt = datetime.fromisoformat(existing["started_at"].replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                if abs((ex_dt - started).total_seconds()) <= 120 and existing.get("provider") == meta["provider"]:
+                    return False
 
     md_files = list(run_dir.glob("*.md"))
     has_plan = any(f.name.endswith("07_action_plan.md") for f in md_files)
@@ -189,7 +206,7 @@ def import_run_dir(
         status=meta["status"],
         current_step="Completed" if meta["status"] == "completed" else meta["status"].title(),
         started_at=started,
-        finished_at=started,
+        finished_at=finished,
         duration_sec=meta.get("duration_sec"),
         est_cost_usd=meta.get("est_cost_usd"),
         tokens_in=meta.get("tokens_in", 0),

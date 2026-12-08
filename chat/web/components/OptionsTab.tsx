@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { api } from "./api";
+import { api, formatLocalDateTime } from "./api";
 import { BulkImportModal } from "./BulkImportModal";
 import { MarkdownView } from "./MarkdownView";
 import type { OptionsItem, RunSummary } from "./types";
@@ -320,7 +320,7 @@ export function OptionsTab({ items, latestOptionsRun, defaultProvider, onRefresh
         <section className="card">
           <div className="row-between" style={{ marginBottom: 8 }}>
             <h3 className="sub-title" style={{ margin: 0 }}>Latest Options Blueprint</h3>
-            <span className="muted small-line">{latestOptionsRun?.started_at?.slice(0, 16).replace("T", " ")}</span>
+            <span className="muted small-line">{formatLocalDateTime(latestOptionsRun?.started_at)}</span>
           </div>
           <MarkdownView markdown={optionsReport} />
         </section>
