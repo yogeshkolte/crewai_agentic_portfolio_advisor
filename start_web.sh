@@ -48,16 +48,17 @@ cleanup() {
   kill "$WEB_PID" "$API_PID" 2>/dev/null || true
 }
 
-# next dev compiles each route on its first request; a browser opened mid-compile can miss the page's
-# JS and sit on "Loading portfolio data…". Compile the page and the routes it calls before showing the URL.
+# next dev compiles each route on its first request; compile the main pages before showing the URL
+# so the first page you open is ready.
 echo "Compiling pages (first start can take ~30s)..."
 for _ in $(seq 1 120); do
-  curl -fsS -o /dev/null --max-time 120 http://127.0.0.1:3000/ 2>/dev/null && break
+  curl -fsS -o /dev/null --max-time 120 http://127.0.0.1:3000/plan 2>/dev/null && break
   kill -0 "$WEB_PID" 2>/dev/null || { echo "ERROR: Next.js dev server exited unexpectedly." >&2; exit 1; }
   sleep 0.5
 done
-curl -fsS -o /dev/null --max-time 60 http://127.0.0.1:3000/api/backend/api/bootstrap 2>/dev/null || true
-curl -fsS -o /dev/null --max-time 60 http://127.0.0.1:3000/api/auth/me 2>/dev/null || true
+for page in portfolio options reports; do
+  curl -fsS -o /dev/null --max-time 60 "http://127.0.0.1:3000/$page" 2>/dev/null || true
+done
 
 echo ""
 echo "  Mac:   http://localhost:3000"

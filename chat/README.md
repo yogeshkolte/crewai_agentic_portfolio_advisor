@@ -71,7 +71,7 @@ curl http://127.0.0.1:8000/health                                      # is the 
 | `chat/server.py` | FastAPI app with the AG-UI endpoint `/stock_chat` and `/health`; the `StockChatFlow` tool loop |
 | `chat/stock_tools.py` | `get_quote`, `get_news` and their tool descriptions for the model |
 | `chat/start.sh` | Starts the agent and the page together |
-| `chat/web/app/page.tsx` | The chat page (`CopilotKitProvider`, `CopilotChat`, example questions) |
+| `chat/web/app/(app)/chat/page.tsx` + `chat/web/components/StockChat.tsx` | The chat page (`CopilotKitProvider`, `CopilotChat`, example questions) |
 | `chat/web/app/api/copilotkit/route.ts` | CopilotKit runtime; forwards chat turns to the agent |
 | `chat/web/local-settings.example` | Agent URL, telemetry off; copied to `chat/web/.env.local` on first run |
 

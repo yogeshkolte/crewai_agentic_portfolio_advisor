@@ -1,29 +1,31 @@
 {
-  "name": "stock-chat-web",
-  "version": "0.1.0",
+  "name": "portfolio-advisor-web",
+  "version": "1.0.0",
   "private": true,
-  "description": "CopilotKit chat page for the stock chat agent (chat/server.py)",
+  "description": "Portfolio Advisor web app: plan, portfolio, options desk, reports and stock chat on the FastAPI backend (api/server.py)",
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1 --port 3000",
     "build": "next build",
-    "start": "next start --hostname 127.0.0.1 --port 3000"
+    "start": "next start --hostname 127.0.0.1 --port 3000",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@ag-ui/crewai": "0.0.4",
-    "@copilotkit/react-core": "1.83.0",
-    "@copilotkit/runtime": "1.83.0",
-    "hono": "4.13.14",
+    "@copilotkit/react-core": "1.91.0",
+    "@copilotkit/runtime": "1.91.0",
+    "hono": "4.13.24",
     "next": "16.5.1",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "server-only": "0.0.1"
   },
   "devDependencies": {
     "@types/node": "^22",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
-    "typescript": "^5.9"
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^7.0.2"
   },
   "overrides": {
-    "@ag-ui/client": "1.0.2"
+    "@ag-ui/client": "1.0.5"
   }
 }

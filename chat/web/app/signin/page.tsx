@@ -1,36 +1,23 @@
-"use client";
+const ERRORS: Record<string, string> = {
+  not_authorized: "Access denied: this Google account is not in the authorized owner allowlist.",
+};
 
-import { Suspense } from "react";
-import { useSearchParams } from "next/navigation";
-
-function SignInInner() {
-  const params = useSearchParams();
-  const err = params.get("error");
+export default async function SignInPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
+  const { error } = await searchParams;
   return (
     <div className="signin-wrap">
       <div className="signin-card">
         <h1>Portfolio Advisor</h1>
-        <p className="muted">Private personal investment workspace. Access is restricted to authorized account owners.</p>
-        {err === "not_authorized" && (
-          <div className="alert-banner alert-danger">
-            Access denied — this Google account is not in the authorized owner allowlist.
+        <p className="muted">Private investment workspace. Access is restricted to the account owner.</p>
+        {error && (
+          <div className={`alert-banner ${ERRORS[error] ? "alert-danger" : "alert-warn"}`}>
+            {ERRORS[error] ?? `Sign-in could not be completed (${error}). Please try again.`}
           </div>
-        )}
-        {err && err !== "not_authorized" && (
-          <div className="alert-banner alert-warn">Sign-in could not be completed ({err}). Please try again.</div>
         )}
         <a href="/api/auth/login" className="btn btn-primary btn-full">
           Sign in with Google
         </a>
       </div>
     </div>
-  );
-}
-
-export default function SignInPage() {
-  return (
-    <Suspense fallback={<div className="signin-wrap">Loading…</div>}>
-      <SignInInner />
-    </Suspense>
   );
 }

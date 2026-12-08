@@ -1,5 +1,6 @@
 "use client";
 
+// Live stock chat (CopilotKit → /api/copilotkit → Python agent). Only the /chat route loads it.
 import { useEffect, useState } from "react";
 import {
   CopilotChat,
@@ -137,7 +138,7 @@ function StockChatInner({ heldSymbols }: { heldSymbols: string[] }) {
   );
 }
 
-export function ChatTab({ heldSymbols }: { heldSymbols: string[] }) {
+export function StockChat({ heldSymbols }: { heldSymbols: string[] }) {
   return (
     <div className="chat-wrap">
       <CopilotKitProvider runtimeUrl="/api/copilotkit">
