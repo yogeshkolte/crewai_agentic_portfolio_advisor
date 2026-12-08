@@ -22,7 +22,7 @@
 //   anthropic       none/minimal/low -> thinking off; medium/high/max -> budget_tokens 4096/8192/12288;
 //                   explicit `thinking` dict also works
 {
-  "provider": "gemini",
+  "provider": "deepseek",
 
   "tiers": {
     "events_calendar_clerk": "fast",
