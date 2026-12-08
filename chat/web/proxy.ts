@@ -3,7 +3,7 @@ import { SESSION_COOKIE, authConfigError, authMode, verifySession } from "./lib/
 
 const PUBLIC_PATHS = ["/signin", "/api/auth/", "/manifest.json", "/icon.svg", "/_next/", "/favicon.ico"];
 
-export async function middleware(req: NextRequest) {
+export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
   if (PUBLIC_PATHS.some((p) => pathname.startsWith(p))) {
     return NextResponse.next();
