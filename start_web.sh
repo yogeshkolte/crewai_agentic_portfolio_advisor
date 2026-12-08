@@ -9,7 +9,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
 echo "Starting Portfolio Advisor API on :8000 (SQLite: data/advisor.db)..."
-ENVIRONMENT=local RUN_BACKEND=local uv run uvicorn api.server:app --host 127.0.0.1 --port 8000 &
+ENVIRONMENT=local RUN_BACKEND=local uv run --no-sync uvicorn api.server:app --host 127.0.0.1 --port 8000 &
 API_PID=$!
 
 cleanup() {
@@ -17,6 +17,24 @@ cleanup() {
   kill "$API_PID" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
+
+# Wait for FastAPI to accept requests before starting Next.js so initial page load has data immediately.
+for _ in $(seq 1 40); do
+  if ! kill -0 "$API_PID" 2>/dev/null; then
+    echo "ERROR: Portfolio Advisor API exited unexpectedly. Check the error above." >&2
+    exit 1
+  fi
+  if curl -fsS http://127.0.0.1:8000/healthz >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.5
+done
+
+# Clear stale production build output (.next/BUILD_ID) before starting next dev so client JS chunks never 404.
+if [ -f "$ROOT/chat/web/.next/BUILD_ID" ]; then
+  echo "Clearing stale production .next cache before starting dev server..."
+  rm -rf "$ROOT/chat/web/.next"
+fi
 
 echo "Starting Next.js mobile-first PWA on :3000..."
 LAN_IP=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || echo "localhost")

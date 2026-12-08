@@ -41,6 +41,7 @@ export default function HomePage() {
   const [spotlightSymbol, setSpotlightSymbol] = useState("");
   const [authUser, setAuthUser] = useState<{ auth_mode: string; email?: string } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
 
   const loadAll = useCallback(async () => {
     try {
@@ -67,17 +68,31 @@ export default function HomePage() {
       const running = r.items.find((x) => ["queued", "fetching", "running"].includes(x.status)) || null;
       setActiveRun(running);
       setLoadError(null);
+      setInitialLoading(false);
+      return true;
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : String(e));
+      setInitialLoading(false);
+      return false;
     }
   }, []);
 
   useEffect(() => {
-    loadAll();
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    loadAll().then((ok) => {
+      if (!ok) {
+        retryTimer = setTimeout(() => {
+          loadAll();
+        }, 2500);
+      }
+    });
     fetch("/api/auth/me")
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => setAuthUser(d))
       .catch(() => {});
+    return () => {
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, [loadAll]);
 
   // Poll active run every 4 seconds until completed/failed
@@ -167,7 +182,13 @@ export default function HomePage() {
             </div>
           )}
 
-          {tab === "plan" && (
+          {initialLoading && !latestPlanRun && (
+            <div className="card" style={{ marginBottom: 12 }}>
+              <span className="spinner-sm" /> Loading portfolio data…
+            </div>
+          )}
+
+          {tab === "plan" && !initialLoading && (
             <PlanTab
               run={latestPlanRun}
               activeRun={activeRun}
