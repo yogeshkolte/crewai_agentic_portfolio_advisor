@@ -37,6 +37,11 @@ export const api = {
   getHoldings: () => req<{ items: Holding[] }>("/api/holdings"),
   batchAddHoldings: (items: Record<string, unknown>[]) =>
     req<{ items: Holding[] }>("/api/holdings/batch", { method: "POST", body: JSON.stringify({ items }) }),
+  updateHolding: (originalSymbol: string, payload: Record<string, unknown>) =>
+    req<{ item: Holding; items: Holding[] }>(`/api/holdings/${encodeURIComponent(originalSymbol)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   batchDeleteHoldings: (symbols: string[]) =>
     req<{ removed: string[]; items: Holding[] }>("/api/holdings/batch", {
       method: "DELETE",
@@ -52,6 +57,11 @@ export const api = {
   getWatchlist: () => req<{ items: WatchlistItem[] }>("/api/watchlist"),
   batchAddWatchlist: (items: Record<string, unknown>[]) =>
     req<{ items: WatchlistItem[] }>("/api/watchlist/batch", { method: "POST", body: JSON.stringify({ items }) }),
+  updateWatchlist: (originalSymbol: string, payload: { symbol: string; reason: string }) =>
+    req<{ item: WatchlistItem; items: WatchlistItem[] }>(`/api/watchlist/${encodeURIComponent(originalSymbol)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   batchDeleteWatchlist: (symbols: string[]) =>
     req<{ removed: string[]; items: WatchlistItem[] }>("/api/watchlist/batch", {
       method: "DELETE",
@@ -67,6 +77,11 @@ export const api = {
   getOptions: () => req<{ items: OptionsItem[] }>("/api/options"),
   batchAddOptions: (items: Record<string, unknown>[]) =>
     req<{ items: OptionsItem[] }>("/api/options/batch", { method: "POST", body: JSON.stringify({ items }) }),
+  updateOption: (originalSymbol: string, payload: Record<string, unknown>) =>
+    req<{ item: OptionsItem; items: OptionsItem[] }>(`/api/options/${encodeURIComponent(originalSymbol)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   batchDeleteOptions: (symbols: string[]) =>
     req<{ removed: string[]; items: OptionsItem[] }>("/api/options/batch", {
       method: "DELETE",

@@ -14,21 +14,46 @@ type Props = {
   onRefresh: () => void;
 };
 
+type HoldingDraft = {
+  symbol: string;
+  shares: string;
+  avg_cost: string;
+  sector: string;
+  option_type: string;
+  contracts: string;
+  strike: string;
+  expiry: string;
+};
+
+type WatchlistDraft = {
+  symbol: string;
+  reason: string;
+};
+
 export function PortfolioTab({ holdings, watchlist, cashAccounts, cashTotal, settings, onRefresh }: Props) {
   const [sub, setSub] = useState<"holdings" | "watchlist" | "cash" | "settings">("holdings");
   const [importTarget, setImportTarget] = useState<"holdings" | "watchlist" | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Holdings selection & quick add
+  // Holdings selection, quick add & in-row edit
   const [selHoldings, setSelHoldings] = useState<Set<string>>(new Set());
   const [hSym, setHSym] = useState("");
   const [hShares, setHShares] = useState("");
   const [hCost, setHCost] = useState("");
   const [hSector, setHSector] = useState("");
+  const [editHoldingSym, setEditHoldingSym] = useState<string | null>(null);
+  const [holdingDraft, setHoldingDraft] = useState<HoldingDraft | null>(null);
+  const [holdingEditErr, setHoldingEditErr] = useState<string | null>(null);
+  const [savingHolding, setSavingHolding] = useState(false);
 
-  // Watchlist selection & batch quick-paste
+  // Watchlist selection, filter, quick-paste & in-row edit
   const [selWatch, setSelWatch] = useState<Set<string>>(new Set());
   const [wQuick, setWQuick] = useState("");
+  const [wFilter, setWFilter] = useState("");
+  const [editWatchSym, setEditWatchSym] = useState<string | null>(null);
+  const [watchDraft, setWatchDraft] = useState<WatchlistDraft | null>(null);
+  const [watchEditErr, setWatchEditErr] = useState<string | null>(null);
+  const [savingWatch, setSavingWatch] = useState(false);
 
   // Cash form
   const [cLabel, setCLabel] = useState("");
@@ -61,6 +86,103 @@ export function PortfolioTab({ holdings, watchlist, cashAccounts, cashTotal, set
     setter(next);
   }
 
+  function startEditHolding(h: Holding) {
+    setEditHoldingSym(h.symbol);
+    setHoldingEditErr(null);
+    setHoldingDraft({
+      symbol: h.symbol,
+      shares: String(h.shares),
+      avg_cost: String(h.avg_cost),
+      sector: h.sector || "",
+      option_type: h.option_type || "",
+      contracts: h.contracts ? String(h.contracts) : "",
+      strike: h.strike != null ? String(h.strike) : "",
+      expiry: h.expiry || "",
+    });
+  }
+
+  function cancelEditHolding() {
+    setEditHoldingSym(null);
+    setHoldingDraft(null);
+    setHoldingEditErr(null);
+  }
+
+  async function saveEditHolding(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editHoldingSym || !holdingDraft) return;
+    setSavingHolding(true);
+    setHoldingEditErr(null);
+    try {
+      const nextSym = holdingDraft.symbol.trim().toUpperCase();
+      const hasCall = holdingDraft.option_type === "call";
+      await api.updateHolding(editHoldingSym, {
+        symbol: nextSym,
+        shares: Number(holdingDraft.shares),
+        avg_cost: Number(holdingDraft.avg_cost),
+        sector: holdingDraft.sector.trim(),
+        option_type: hasCall ? "call" : "",
+        contracts: hasCall && holdingDraft.contracts ? Number(holdingDraft.contracts) : 0,
+        strike: hasCall && holdingDraft.strike ? Number(holdingDraft.strike) : null,
+        expiry: hasCall ? holdingDraft.expiry.trim() : "",
+      });
+      if (nextSym !== editHoldingSym && selHoldings.has(editHoldingSym)) {
+        const nextSel = new Set(selHoldings);
+        nextSel.delete(editHoldingSym);
+        nextSel.add(nextSym);
+        setSelHoldings(nextSel);
+      }
+      cancelEditHolding();
+      setToast(`Updated ${nextSym}.`);
+      onRefresh();
+    } catch (err) {
+      setHoldingEditErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingHolding(false);
+    }
+  }
+
+  function startEditWatch(w: WatchlistItem) {
+    setEditWatchSym(w.symbol);
+    setWatchEditErr(null);
+    setWatchDraft({
+      symbol: w.symbol,
+      reason: w.reason || "",
+    });
+  }
+
+  function cancelEditWatch() {
+    setEditWatchSym(null);
+    setWatchDraft(null);
+    setWatchEditErr(null);
+  }
+
+  async function saveEditWatch(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editWatchSym || !watchDraft) return;
+    setSavingWatch(true);
+    setWatchEditErr(null);
+    try {
+      const nextSym = watchDraft.symbol.trim().toUpperCase();
+      await api.updateWatchlist(editWatchSym, {
+        symbol: nextSym,
+        reason: watchDraft.reason.trim(),
+      });
+      if (nextSym !== editWatchSym && selWatch.has(editWatchSym)) {
+        const nextSel = new Set(selWatch);
+        nextSel.delete(editWatchSym);
+        nextSel.add(nextSym);
+        setSelWatch(nextSel);
+      }
+      cancelEditWatch();
+      setToast(`Updated ${nextSym}.`);
+      onRefresh();
+    } catch (err) {
+      setWatchEditErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingWatch(false);
+    }
+  }
+
   async function addHolding(e: React.FormEvent) {
     e.preventDefault();
     try {
@@ -79,6 +201,7 @@ export function PortfolioTab({ holdings, watchlist, cashAccounts, cashTotal, set
     const syms = [...selHoldings];
     if (!syms.length) return;
     await api.batchDeleteHoldings(syms);
+    if (editHoldingSym && syms.includes(editHoldingSym)) cancelEditHolding();
     setSelHoldings(new Set());
     setToast(`Deleted ${syms.length} holding(s).`);
     onRefresh();
@@ -108,6 +231,7 @@ export function PortfolioTab({ holdings, watchlist, cashAccounts, cashTotal, set
     const syms = [...selWatch];
     if (!syms.length) return;
     await api.batchDeleteWatchlist(syms);
+    if (editWatchSym && syms.includes(editWatchSym)) cancelEditWatch();
     setSelWatch(new Set());
     setToast(`Removed ${syms.length} watchlist ticker(s).`);
     onRefresh();
@@ -139,6 +263,15 @@ export function PortfolioTab({ holdings, watchlist, cashAccounts, cashTotal, set
       setToast(err instanceof Error ? err.message : String(err));
     }
   }
+
+  const filterTerm = wFilter.trim().toLowerCase();
+  const visibleWatchlist = filterTerm
+    ? watchlist.filter(
+        (w) =>
+          w.symbol.toLowerCase().includes(filterTerm) ||
+          (w.reason || "").toLowerCase().includes(filterTerm)
+      )
+    : watchlist;
 
   return (
     <div className="tab-stack">
@@ -195,7 +328,7 @@ export function PortfolioTab({ holdings, watchlist, cashAccounts, cashTotal, set
 
           <div className="card">
             <div className="row-between" style={{ marginBottom: 8 }}>
-              <span className="muted small-line">Tap checkboxes for batch delete or copy to Options Desk</span>
+              <span className="muted small-line">Click Edit on any row to update inline, or select checkboxes for batch ops</span>
               <button
                 className="link-btn"
                 onClick={() =>
@@ -206,26 +339,166 @@ export function PortfolioTab({ holdings, watchlist, cashAccounts, cashTotal, set
               </button>
             </div>
             <div className="compact-rows">
-              {holdings.map((h) => (
-                <label key={h.symbol} className="select-row">
-                  <input
-                    type="checkbox"
-                    checked={selHoldings.has(h.symbol)}
-                    onChange={() => toggleSet(selHoldings, h.symbol, setSelHoldings)}
-                  />
-                  <div className="select-row-body">
-                    <div className="row-between">
-                      <div>
-                        <code className="pill-ticker">{h.symbol}</code>{" "}
-                        <span className="muted">{h.sector || "—"}</span>
+              {holdings.map((h) => {
+                const isEditing = editHoldingSym === h.symbol && holdingDraft;
+                if (isEditing) {
+                  return (
+                    <form
+                      key={h.symbol}
+                      className="row-edit-box"
+                      onSubmit={saveEditHolding}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") cancelEditHolding();
+                      }}
+                    >
+                      <div className="row-edit-grid">
+                        <label className="row-edit-field">
+                          <span>Symbol</span>
+                          <input
+                            className="input input-sm"
+                            value={holdingDraft.symbol}
+                            onChange={(e) => setHoldingDraft({ ...holdingDraft, symbol: e.target.value.toUpperCase() })}
+                            required
+                            autoFocus
+                          />
+                        </label>
+                        <label className="row-edit-field">
+                          <span>Shares</span>
+                          <input
+                            className="input input-sm"
+                            type="number"
+                            step="any"
+                            min="0.0001"
+                            value={holdingDraft.shares}
+                            onChange={(e) => setHoldingDraft({ ...holdingDraft, shares: e.target.value })}
+                            required
+                          />
+                        </label>
+                        <label className="row-edit-field">
+                          <span>Avg Cost ($)</span>
+                          <input
+                            className="input input-sm"
+                            type="number"
+                            step="any"
+                            min="0.0001"
+                            value={holdingDraft.avg_cost}
+                            onChange={(e) => setHoldingDraft({ ...holdingDraft, avg_cost: e.target.value })}
+                            required
+                          />
+                        </label>
+                        <label className="row-edit-field">
+                          <span>Sector</span>
+                          <input
+                            className="input input-sm"
+                            placeholder="Optional"
+                            value={holdingDraft.sector}
+                            onChange={(e) => setHoldingDraft({ ...holdingDraft, sector: e.target.value })}
+                          />
+                        </label>
+                        <label className="row-edit-field">
+                          <span>Short Call</span>
+                          <select
+                            className="input input-sm"
+                            value={holdingDraft.option_type}
+                            onChange={(e) => setHoldingDraft({ ...holdingDraft, option_type: e.target.value })}
+                          >
+                            <option value="">None</option>
+                            <option value="call">Covered Call</option>
+                          </select>
+                        </label>
                       </div>
-                      <strong>
-                        {h.shares} sh @ ${h.avg_cost.toFixed(2)}
-                      </strong>
+
+                      {holdingDraft.option_type === "call" && (
+                        <div className="row-edit-grid">
+                          <label className="row-edit-field">
+                            <span>Contracts</span>
+                            <input
+                              className="input input-sm"
+                              type="number"
+                              min="1"
+                              step="1"
+                              placeholder="e.g. 1"
+                              value={holdingDraft.contracts}
+                              onChange={(e) => setHoldingDraft({ ...holdingDraft, contracts: e.target.value })}
+                            />
+                          </label>
+                          <label className="row-edit-field">
+                            <span>Strike ($)</span>
+                            <input
+                              className="input input-sm"
+                              type="number"
+                              step="any"
+                              placeholder="e.g. 250"
+                              value={holdingDraft.strike}
+                              onChange={(e) => setHoldingDraft({ ...holdingDraft, strike: e.target.value })}
+                            />
+                          </label>
+                          <label className="row-edit-field">
+                            <span>Expiry</span>
+                            <input
+                              className="input input-sm"
+                              type="date"
+                              value={holdingDraft.expiry}
+                              onChange={(e) => setHoldingDraft({ ...holdingDraft, expiry: e.target.value })}
+                            />
+                          </label>
+                        </div>
+                      )}
+
+                      {holdingEditErr && <div className="inline-error">{holdingEditErr}</div>}
+
+                      <div className="row-edit-actions">
+                        <span className="muted small-line">Enter to save · Esc to cancel</span>
+                        <div className="row-actions">
+                          <button className="btn btn-secondary btn-sm" type="button" onClick={cancelEditHolding} disabled={savingHolding}>
+                            Cancel
+                          </button>
+                          <button className="btn btn-primary btn-sm" type="submit" disabled={savingHolding}>
+                            {savingHolding ? "Saving…" : "Save"}
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  );
+                }
+
+                return (
+                  <div key={h.symbol} className="select-row" onDoubleClick={() => startEditHolding(h)}>
+                    <input
+                      className="select-row-check"
+                      type="checkbox"
+                      checked={selHoldings.has(h.symbol)}
+                      onChange={() => toggleSet(selHoldings, h.symbol, setSelHoldings)}
+                    />
+                    <div className="select-row-body">
+                      <div className="row-between">
+                        <div className="row-gap" style={{ flexWrap: "wrap" }}>
+                          <code className="pill-ticker">{h.symbol}</code>
+                          <span className="muted small-line">{h.sector || "—"}</span>
+                          {h.option_type === "call" && h.contracts > 0 && (
+                            <span className="badge badge-violet">
+                              CC {h.contracts}×{h.strike ? ` $${h.strike}` : ""}{h.expiry ? ` ${h.expiry}` : ""}
+                            </span>
+                          )}
+                        </div>
+                        <div className="row-actions">
+                          <strong>
+                            {h.shares} sh @ ${h.avg_cost.toFixed(2)}
+                          </strong>
+                          <button
+                            type="button"
+                            className="edit-btn"
+                            aria-label={`Edit ${h.symbol}`}
+                            onClick={() => startEditHolding(h)}
+                          >
+                            Edit
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </div>
-                </label>
-              ))}
+                );
+              })}
             </div>
           </div>
         </>
@@ -264,28 +537,114 @@ export function PortfolioTab({ holdings, watchlist, cashAccounts, cashTotal, set
           </form>
 
           <div className="card">
-            <div className="row-between" style={{ marginBottom: 8 }}>
-              <span className="muted small-line">{watchlist.length} watchlist tickers</span>
-              <button
-                className="link-btn"
-                onClick={() =>
-                  setSelWatch(selWatch.size === watchlist.length ? new Set() : new Set(watchlist.map((w) => w.symbol)))
-                }
-              >
-                {selWatch.size === watchlist.length ? "Clear all" : "Select all"}
-              </button>
-            </div>
-            <div className="pill-grid">
-              {watchlist.map((w) => (
-                <label key={w.symbol} className={`ticker-chip-select ${selWatch.has(w.symbol) ? "selected" : ""}`}>
+            <div className="row-between" style={{ marginBottom: 10 }}>
+              <span className="muted small-line">
+                {visibleWatchlist.length === watchlist.length
+                  ? `${watchlist.length} watchlist ticker(s)`
+                  : `Showing ${visibleWatchlist.length} of ${watchlist.length}`}
+              </span>
+              <div className="row-gap">
+                {watchlist.length > 8 && (
                   <input
-                    type="checkbox"
-                    checked={selWatch.has(w.symbol)}
-                    onChange={() => toggleSet(selWatch, w.symbol, setSelWatch)}
+                    className="input input-sm"
+                    style={{ width: 170 }}
+                    placeholder="Filter symbol or note…"
+                    value={wFilter}
+                    onChange={(e) => setWFilter(e.target.value)}
                   />
-                  <span>{w.symbol}</span>
-                </label>
-              ))}
+                )}
+                <button
+                  className="link-btn"
+                  onClick={() =>
+                    setSelWatch(
+                      selWatch.size === visibleWatchlist.length && visibleWatchlist.length > 0
+                        ? new Set()
+                        : new Set(visibleWatchlist.map((w) => w.symbol))
+                    )
+                  }
+                >
+                  {selWatch.size === visibleWatchlist.length && visibleWatchlist.length > 0 ? "Clear all" : "Select all"}
+                </button>
+              </div>
+            </div>
+
+            <div className="compact-rows">
+              {visibleWatchlist.map((w) => {
+                const isEditing = editWatchSym === w.symbol && watchDraft;
+                if (isEditing) {
+                  return (
+                    <form
+                      key={w.symbol}
+                      className="row-edit-box"
+                      onSubmit={saveEditWatch}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") cancelEditWatch();
+                      }}
+                    >
+                      <div className="row-edit-grid-watch">
+                        <label className="row-edit-field">
+                          <span>Symbol</span>
+                          <input
+                            className="input input-sm"
+                            value={watchDraft.symbol}
+                            onChange={(e) => setWatchDraft({ ...watchDraft, symbol: e.target.value.toUpperCase() })}
+                            required
+                            autoFocus
+                          />
+                        </label>
+                        <label className="row-edit-field">
+                          <span>Reason / Thesis Note</span>
+                          <input
+                            className="input input-sm"
+                            placeholder="Why this stock is on your watchlist…"
+                            value={watchDraft.reason}
+                            onChange={(e) => setWatchDraft({ ...watchDraft, reason: e.target.value })}
+                          />
+                        </label>
+                      </div>
+                      {watchEditErr && <div className="inline-error">{watchEditErr}</div>}
+                      <div className="row-edit-actions">
+                        <span className="muted small-line">Enter to save · Esc to cancel</span>
+                        <div className="row-actions">
+                          <button className="btn btn-secondary btn-sm" type="button" onClick={cancelEditWatch} disabled={savingWatch}>
+                            Cancel
+                          </button>
+                          <button className="btn btn-primary btn-sm" type="submit" disabled={savingWatch}>
+                            {savingWatch ? "Saving…" : "Save"}
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  );
+                }
+
+                return (
+                  <div key={w.symbol} className="select-row" onDoubleClick={() => startEditWatch(w)}>
+                    <input
+                      className="select-row-check"
+                      type="checkbox"
+                      checked={selWatch.has(w.symbol)}
+                      onChange={() => toggleSet(selWatch, w.symbol, setSelWatch)}
+                    />
+                    <div className="select-row-body">
+                      <div className="row-between">
+                        <div className="row-gap" style={{ minWidth: 0, flex: 1 }}>
+                          <code className="pill-ticker">{w.symbol}</code>
+                          <span className="reason-text">{w.reason || "—"}</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="edit-btn"
+                          aria-label={`Edit ${w.symbol}`}
+                          onClick={() => startEditWatch(w)}
+                        >
+                          Edit
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </>

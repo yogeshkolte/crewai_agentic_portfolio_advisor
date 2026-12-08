@@ -139,6 +139,30 @@ class BulkImportRequest(BaseModel):
     items: Optional[list[dict[str, Any]]] = None
 
 
+class HoldingUpdateRequest(BaseModel):
+    symbol: Optional[str] = None
+    shares: float
+    avg_cost: float
+    sector: str = ""
+    option_type: str = ""
+    strike: Optional[float] = None
+    expiry: str = ""
+    contracts: int = 0
+
+
+class WatchlistUpdateRequest(BaseModel):
+    symbol: Optional[str] = None
+    reason: str = ""
+
+
+class OptionUpdateRequest(BaseModel):
+    symbol: Optional[str] = None
+    bias: str = ""
+    max_risk: str = ""
+    target_dte: Optional[int] = None
+    notes: str = ""
+
+
 class CashUpsertRequest(BaseModel):
     label: str
     amount: float
@@ -225,6 +249,18 @@ def api_export_holdings() -> Response:
     )
 
 
+@app.put("/api/holdings/{symbol}", dependencies=[Depends(require_api_auth)])
+def api_update_holding(symbol: str, body: HoldingUpdateRequest) -> dict:
+    with get_session() as s:
+        try:
+            updated = repo.update_holding(s, symbol, body.model_dump())
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"item": updated, "items": repo.list_holdings(s)}
+
+
 # ---------------------------------------------------------------------------
 # Watchlist: CRUD, Batch Add/Delete, Bulk Import (add/replace + dry_run), Export
 # ---------------------------------------------------------------------------
@@ -280,6 +316,18 @@ def api_export_watchlist() -> Response:
         media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="watchlist.csv"'},
     )
+
+
+@app.put("/api/watchlist/{symbol}", dependencies=[Depends(require_api_auth)])
+def api_update_watchlist(symbol: str, body: WatchlistUpdateRequest) -> dict:
+    with get_session() as s:
+        try:
+            updated = repo.update_watchlist_item(s, symbol, body.model_dump())
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"item": updated, "items": repo.list_watchlist(s)}
 
 
 # ---------------------------------------------------------------------------
@@ -348,6 +396,18 @@ def api_export_options() -> Response:
         media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="options.csv"'},
     )
+
+
+@app.put("/api/options/{symbol}", dependencies=[Depends(require_api_auth)])
+def api_update_option(symbol: str, body: OptionUpdateRequest) -> dict:
+    with get_session() as s:
+        try:
+            updated = repo.update_option_item(s, symbol, body.model_dump())
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"item": updated, "items": repo.list_options_watchlist(s)}
 
 
 # ---------------------------------------------------------------------------

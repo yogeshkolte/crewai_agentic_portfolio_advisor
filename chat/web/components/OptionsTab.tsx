@@ -14,6 +14,14 @@ type Props = {
   onRunStarted: (run: RunSummary) => void;
 };
 
+type OptionDraft = {
+  symbol: string;
+  bias: string;
+  max_risk: string;
+  target_dte: string;
+  notes: string;
+};
+
 export function OptionsTab({ items, latestOptionsRun, defaultProvider, onRefresh, onRunStarted }: Props) {
   const [sym, setSym] = useState("");
   const [bias, setBias] = useState("");
@@ -24,11 +32,65 @@ export function OptionsTab({ items, latestOptionsRun, defaultProvider, onRefresh
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
+  // In-row edit state
+  const [editSym, setEditSym] = useState<string | null>(null);
+  const [draft, setDraft] = useState<OptionDraft | null>(null);
+  const [editErr, setEditErr] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+
   function toggle(s: string) {
     const next = new Set(selected);
     if (next.has(s)) next.delete(s);
     else next.add(s);
     setSelected(next);
+  }
+
+  function startEdit(it: OptionsItem) {
+    setEditSym(it.symbol);
+    setEditErr(null);
+    setDraft({
+      symbol: it.symbol,
+      bias: it.bias || "",
+      max_risk: it.max_risk || "",
+      target_dte: it.target_dte != null ? String(it.target_dte) : "",
+      notes: it.notes || "",
+    });
+  }
+
+  function cancelEdit() {
+    setEditSym(null);
+    setDraft(null);
+    setEditErr(null);
+  }
+
+  async function saveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editSym || !draft) return;
+    setSavingEdit(true);
+    setEditErr(null);
+    try {
+      const nextSym = draft.symbol.trim().toUpperCase();
+      await api.updateOption(editSym, {
+        symbol: nextSym,
+        bias: draft.bias,
+        max_risk: draft.max_risk.trim(),
+        target_dte: draft.target_dte.trim() ? Number(draft.target_dte) : null,
+        notes: draft.notes.trim(),
+      });
+      if (nextSym !== editSym && selected.has(editSym)) {
+        const nextSel = new Set(selected);
+        nextSel.delete(editSym);
+        nextSel.add(nextSym);
+        setSelected(nextSel);
+      }
+      cancelEdit();
+      setToast(`Updated ${nextSym}.`);
+      onRefresh();
+    } catch (err) {
+      setEditErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingEdit(false);
+    }
   }
 
   async function addOne(e: React.FormEvent) {
@@ -54,6 +116,7 @@ export function OptionsTab({ items, latestOptionsRun, defaultProvider, onRefresh
     const syms = [...selected];
     if (!syms.length) return;
     await api.batchDeleteOptions(syms);
+    if (editSym && syms.includes(editSym)) cancelEdit();
     setSelected(new Set());
     setToast(`Deleted ${syms.length} ticker(s) from Options Desk.`);
     onRefresh();
@@ -123,7 +186,7 @@ export function OptionsTab({ items, latestOptionsRun, defaultProvider, onRefresh
 
       <div className="card">
         <div className="row-between" style={{ marginBottom: 8 }}>
-          <span className="muted small-line">{items.length} tracked options symbol(s)</span>
+          <span className="muted small-line">{items.length} tracked options symbol(s) · Click Edit to update inline</span>
           {items.length > 0 && (
             <button
               className="link-btn"
@@ -136,20 +199,120 @@ export function OptionsTab({ items, latestOptionsRun, defaultProvider, onRefresh
           )}
         </div>
         <div className="compact-rows">
-          {items.map((it) => (
-            <label key={it.symbol} className="select-row">
-              <input type="checkbox" checked={selected.has(it.symbol)} onChange={() => toggle(it.symbol)} />
-              <div className="select-row-body row-between">
-                <div>
-                  <code className="pill-ticker">{it.symbol}</code>{" "}
-                  {it.bias && <span className="badge badge-blue">{it.bias.toUpperCase()}</span>}
+          {items.map((it) => {
+            const isEditing = editSym === it.symbol && draft;
+            if (isEditing) {
+              return (
+                <form
+                  key={it.symbol}
+                  className="row-edit-box"
+                  onSubmit={saveEdit}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") cancelEdit();
+                  }}
+                >
+                  <div className="row-edit-grid">
+                    <label className="row-edit-field">
+                      <span>Symbol</span>
+                      <input
+                        className="input input-sm"
+                        value={draft.symbol}
+                        onChange={(e) => setDraft({ ...draft, symbol: e.target.value.toUpperCase() })}
+                        required
+                        autoFocus
+                      />
+                    </label>
+                    <label className="row-edit-field">
+                      <span>Bias</span>
+                      <select
+                        className="input input-sm"
+                        value={draft.bias}
+                        onChange={(e) => setDraft({ ...draft, bias: e.target.value })}
+                      >
+                        <option value="">Auto</option>
+                        <option value="bullish">Bullish</option>
+                        <option value="bearish">Bearish</option>
+                        <option value="neutral">Neutral</option>
+                        <option value="income">Income</option>
+                      </select>
+                    </label>
+                    <label className="row-edit-field">
+                      <span>Max Risk ($)</span>
+                      <input
+                        className="input input-sm"
+                        placeholder="e.g. $5000"
+                        value={draft.max_risk}
+                        onChange={(e) => setDraft({ ...draft, max_risk: e.target.value })}
+                      />
+                    </label>
+                    <label className="row-edit-field">
+                      <span>Target DTE</span>
+                      <input
+                        className="input input-sm"
+                        type="number"
+                        min="7"
+                        max="365"
+                        placeholder="38"
+                        value={draft.target_dte}
+                        onChange={(e) => setDraft({ ...draft, target_dte: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <label className="row-edit-field">
+                    <span>Notes</span>
+                    <input
+                      className="input input-sm"
+                      placeholder="Strategy notes or constraints…"
+                      value={draft.notes}
+                      onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
+                    />
+                  </label>
+                  {editErr && <div className="inline-error">{editErr}</div>}
+                  <div className="row-edit-actions">
+                    <span className="muted small-line">Enter to save · Esc to cancel</span>
+                    <div className="row-actions">
+                      <button className="btn btn-secondary btn-sm" type="button" onClick={cancelEdit} disabled={savingEdit}>
+                        Cancel
+                      </button>
+                      <button className="btn btn-primary btn-sm" type="submit" disabled={savingEdit}>
+                        {savingEdit ? "Saving…" : "Save"}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              );
+            }
+
+            return (
+              <div key={it.symbol} className="select-row" onDoubleClick={() => startEdit(it)}>
+                <input
+                  className="select-row-check"
+                  type="checkbox"
+                  checked={selected.has(it.symbol)}
+                  onChange={() => toggle(it.symbol)}
+                />
+                <div className="select-row-body row-between">
+                  <div className="row-gap" style={{ flexWrap: "wrap" }}>
+                    <code className="pill-ticker">{it.symbol}</code>
+                    {it.bias && <span className="badge badge-blue">{it.bias.toUpperCase()}</span>}
+                  </div>
+                  <div className="row-actions">
+                    <span className="muted small-line">
+                      {[it.max_risk && `Cap ${it.max_risk}`, it.target_dte && `${it.target_dte}d`, it.notes].filter(Boolean).join(" · ") || "Default (38d, 2% cap)"}
+                    </span>
+                    <button
+                      type="button"
+                      className="edit-btn"
+                      aria-label={`Edit ${it.symbol}`}
+                      onClick={() => startEdit(it)}
+                    >
+                      Edit
+                    </button>
+                  </div>
                 </div>
-                <span className="muted small-line">
-                  {[it.max_risk && `Cap ${it.max_risk}`, it.target_dte && `${it.target_dte}d`, it.notes].filter(Boolean).join(" · ") || "Default (38d, 2% cap)"}
-                </span>
               </div>
-            </label>
-          ))}
+            );
+          })}
         </div>
       </div>
 

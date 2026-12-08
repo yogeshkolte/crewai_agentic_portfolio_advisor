@@ -387,6 +387,31 @@ def batch_delete_holdings(session: Session, symbols: list[str]) -> list[str]:
     return sorted(found)
 
 
+def update_holding(session: Session, original_symbol: str, item: dict[str, Any]) -> dict[str, Any]:
+    orig = _clean_symbol(original_symbol)
+    obj = session.scalar(select(Holding).where(Holding.symbol == orig))
+    if obj is None:
+        raise KeyError(f"Holding {orig!r} not found")
+    payload = dict(item)
+    if not payload.get("symbol"):
+        payload["symbol"] = orig
+    valid, err = _validate_holding(payload)
+    if err or not valid:
+        raise ValueError(err or "Invalid holding")
+    if valid["symbol"] != orig:
+        clash = session.scalar(select(Holding).where(Holding.symbol == valid["symbol"]))
+        if clash is not None:
+            raise ValueError(f"{valid['symbol']} already exists in portfolio")
+    if not valid["option_type"]:
+        valid["strike"] = None
+        valid["expiry"] = ""
+        valid["contracts"] = 0
+    for k, v in valid.items():
+        setattr(obj, k, v)
+    session.flush()
+    return holding_to_dict(obj)
+
+
 def export_holdings_csv(session: Session) -> str:
     buf = io.StringIO()
     fields = ["symbol", "shares", "avg_cost", "sector", "option_type", "strike", "expiry", "contracts"]
@@ -472,6 +497,27 @@ def batch_delete_watchlist(session: Session, symbols: list[str]) -> list[str]:
     return sorted(found)
 
 
+def update_watchlist_item(session: Session, original_symbol: str, item: dict[str, Any]) -> dict[str, Any]:
+    orig = _clean_symbol(original_symbol)
+    obj = session.scalar(select(WatchlistItem).where(WatchlistItem.symbol == orig))
+    if obj is None:
+        raise KeyError(f"Watchlist item {orig!r} not found")
+    payload = dict(item)
+    if not payload.get("symbol"):
+        payload["symbol"] = orig
+    valid, err = _validate_watchlist(payload)
+    if err or not valid:
+        raise ValueError(err or "Invalid watchlist item")
+    if valid["symbol"] != orig:
+        clash = session.scalar(select(WatchlistItem).where(WatchlistItem.symbol == valid["symbol"]))
+        if clash is not None:
+            raise ValueError(f"{valid['symbol']} already exists in watchlist")
+    obj.symbol = valid["symbol"]
+    obj.reason = valid["reason"]
+    session.flush()
+    return watchlist_to_dict(obj)
+
+
 def export_watchlist_csv(session: Session) -> str:
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=["symbol", "reason"])
@@ -545,6 +591,27 @@ def batch_delete_options(session: Session, symbols: list[str]) -> list[str]:
         session.execute(delete(OptionsWatchlistItem).where(OptionsWatchlistItem.symbol.in_(found)))
         session.flush()
     return sorted(found)
+
+
+def update_option_item(session: Session, original_symbol: str, item: dict[str, Any]) -> dict[str, Any]:
+    orig = _clean_symbol(original_symbol)
+    obj = session.scalar(select(OptionsWatchlistItem).where(OptionsWatchlistItem.symbol == orig))
+    if obj is None:
+        raise KeyError(f"Options item {orig!r} not found")
+    payload = dict(item)
+    if not payload.get("symbol"):
+        payload["symbol"] = orig
+    valid, err = _validate_option_item(payload)
+    if err or not valid:
+        raise ValueError(err or "Invalid options item")
+    if valid["symbol"] != orig:
+        clash = session.scalar(select(OptionsWatchlistItem).where(OptionsWatchlistItem.symbol == valid["symbol"]))
+        if clash is not None:
+            raise ValueError(f"{valid['symbol']} already exists in options desk")
+    for k, v in valid.items():
+        setattr(obj, k, v)
+    session.flush()
+    return options_to_dict(obj)
 
 
 def export_options_csv(session: Session) -> str:
