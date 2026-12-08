@@ -9,6 +9,7 @@ output/
 *.bak
 data/portfolio.csv
 data/watchlist.csv
+data/options.csv
 data/cash.csv
 data/advisor.db
 data/advisor.db-wal
