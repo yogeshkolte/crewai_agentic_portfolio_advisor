@@ -914,3 +914,127 @@ def upsert_track_record_scores(session: Session, scores: list[dict[str, Any]]) -
         count += 1
     session.flush()
     return count
+
+
+# ---------------------------------------------------------------------------
+# Database Maintenance: Trim Historical Data Older Than a Cutoff Date
+# ---------------------------------------------------------------------------
+def _parse_cutoff_date(before_date: str) -> tuple[str, datetime]:
+    raw = str(before_date or "").strip()
+    try:
+        dt = datetime.strptime(raw, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise ValueError(f"before_date must be YYYY-MM-DD (got {before_date!r})") from exc
+    return dt.strftime("%Y-%m-%d"), dt
+
+
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def trim_historical_data(
+    session: Session,
+    *,
+    before_date: str,
+    include_runs: bool = True,
+    include_track_record: bool = False,
+    keep_latest_run: bool = True,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Preview or delete historical runs/reports/checklists and/or track-record rows strictly older than before_date.
+
+    Never touches live state tables (holdings, watchlist, options_watchlist, cash_accounts, app_settings)
+    and never deletes currently active runs (queued/fetching/running).
+    """
+    cutoff_str, cutoff_dt = _parse_cutoff_date(before_date)
+    if not include_runs and not include_track_record:
+        raise ValueError("Select at least one data type to trim (include_runs and/or include_track_record)")
+
+    all_runs = list(session.scalars(select(Run).order_by(desc(Run.started_at))).all())
+    newest_run_id = all_runs[0].id if (all_runs and keep_latest_run) else None
+
+    run_ids_to_delete: list[str] = []
+    if include_runs:
+        for r in all_runs:
+            if r.id == newest_run_id:
+                continue
+            if r.status in ("queued", "fetching", "running"):
+                continue
+            started = _as_utc(r.started_at)
+            if started is not None and started < cutoff_dt:
+                run_ids_to_delete.append(r.id)
+
+    reports_to_delete = 0
+    checklists_to_delete = 0
+    if run_ids_to_delete:
+        reports_to_delete = len(
+            session.scalars(select(RunReport.id).where(RunReport.run_id.in_(run_ids_to_delete))).all()
+        )
+        checklists_to_delete = len(
+            session.scalars(select(ChecklistItem.id).where(ChecklistItem.run_id.in_(run_ids_to_delete))).all()
+        )
+
+    tr_recs_to_delete = 0
+    tr_scores_to_delete = 0
+    if include_track_record:
+        tr_recs_to_delete = len(
+            session.scalars(select(TrackRecordRec.id).where(TrackRecordRec.date < cutoff_str)).all()
+        )
+        tr_scores_to_delete = len(
+            session.scalars(select(TrackRecordScore.id).where(TrackRecordScore.date < cutoff_str)).all()
+        )
+
+    if not dry_run:
+        if run_ids_to_delete:
+            session.execute(delete(RunReport).where(RunReport.run_id.in_(run_ids_to_delete)))
+            session.execute(delete(ChecklistItem).where(ChecklistItem.run_id.in_(run_ids_to_delete)))
+            session.execute(delete(Run).where(Run.id.in_(run_ids_to_delete)))
+        if include_track_record:
+            if tr_recs_to_delete:
+                session.execute(delete(TrackRecordRec).where(TrackRecordRec.date < cutoff_str))
+            if tr_scores_to_delete:
+                session.execute(delete(TrackRecordScore).where(TrackRecordScore.date < cutoff_str))
+        session.flush()
+
+    remaining_runs = len(all_runs) - len(run_ids_to_delete)
+    total_tr_recs = len(session.scalars(select(TrackRecordRec.id)).all())
+    total_tr_scores = len(session.scalars(select(TrackRecordScore.id)).all())
+    remaining_tr_recs = total_tr_recs - (tr_recs_to_delete if dry_run else 0)
+    remaining_tr_scores = total_tr_scores - (tr_scores_to_delete if dry_run else 0)
+
+    delete_set = set(run_ids_to_delete)
+    kept_runs = [r for r in all_runs if r.id not in delete_set]
+    oldest_remaining = kept_runs[-1].started_at.isoformat() if (kept_runs and kept_runs[-1].started_at) else None
+
+    total_rows = (
+        len(run_ids_to_delete)
+        + reports_to_delete
+        + checklists_to_delete
+        + tr_recs_to_delete
+        + tr_scores_to_delete
+    )
+
+    return {
+        "before_date": cutoff_str,
+        "dry_run": dry_run,
+        "include_runs": include_runs,
+        "include_track_record": include_track_record,
+        "keep_latest_run": keep_latest_run,
+        "runs": len(run_ids_to_delete),
+        "run_ids": run_ids_to_delete,
+        "run_reports": reports_to_delete,
+        "checklist_items": checklists_to_delete,
+        "track_record_recs": tr_recs_to_delete,
+        "track_record_scores": tr_scores_to_delete,
+        "total_rows": total_rows,
+        "remaining": {
+            "runs": remaining_runs,
+            "track_record_recs": remaining_tr_recs,
+            "track_record_scores": remaining_tr_scores,
+        },
+        "oldest_remaining_run": oldest_remaining,
+    }

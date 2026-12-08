@@ -83,6 +83,17 @@ def init_db(url: str | None = None) -> Engine:
     return eng
 
 
+def vacuum_if_sqlite(url: str | None = None) -> bool:
+    """Run SQLite VACUUM outside a transaction to reclaim disk space after deletions."""
+    target = url or get_database_url()
+    if not target.startswith("sqlite:"):
+        return False
+    eng = get_engine(target)
+    with eng.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.exec_driver_sql("VACUUM")
+    return True
+
+
 @contextmanager
 def get_session(url: str | None = None) -> Iterator[Session]:
     init_db(url)

@@ -37,7 +37,7 @@ except ImportError:
 
 from api.launcher import launch_run  # noqa: E402
 from db import repository as repo  # noqa: E402
-from db.engine import get_session, init_db  # noqa: E402
+from db.engine import get_session, init_db, vacuum_if_sqlite  # noqa: E402
 from db.seed import seed_all  # noqa: E402
 import report_formatter as rf  # noqa: E402
 
@@ -182,6 +182,14 @@ class CreateRunRequest(BaseModel):
 
 class ChecklistToggleRequest(BaseModel):
     checked: bool
+
+
+class TrimDatabaseRequest(BaseModel):
+    before_date: str
+    include_runs: bool = True
+    include_track_record: bool = False
+    keep_latest_run: bool = True
+    dry_run: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -492,6 +500,28 @@ def _trigger_run(mode: str, provider_override: Optional[str]) -> dict:
 def api_list_runs(limit: int = Query(default=30, ge=1, le=100)) -> dict:
     with get_session() as s:
         return {"items": repo.list_runs(s, limit=limit)}
+
+
+@app.post("/api/admin/trim", dependencies=[Depends(require_api_auth)])
+def api_trim_database(body: TrimDatabaseRequest) -> dict:
+    with get_session() as s:
+        try:
+            res = repo.trim_historical_data(
+                s,
+                before_date=body.before_date,
+                include_runs=body.include_runs,
+                include_track_record=body.include_track_record,
+                keep_latest_run=body.keep_latest_run,
+                dry_run=body.dry_run,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not body.dry_run and res["total_rows"] > 0:
+        try:
+            res["vacuumed"] = vacuum_if_sqlite()
+        except Exception:  # noqa: BLE001
+            res["vacuumed"] = False
+    return res
 
 
 @app.get("/api/runs/latest", dependencies=[Depends(require_api_auth)])

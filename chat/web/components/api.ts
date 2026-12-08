@@ -5,6 +5,7 @@ import type {
   Holding,
   OptionsItem,
   RunSummary,
+  TrimDbResult,
   WatchlistItem,
 } from "./types";
 
@@ -123,6 +124,17 @@ export const api = {
       `/api/runs/${encodeURIComponent(runId)}/checklist/${idx}`,
       { method: "PATCH", body: JSON.stringify({ checked }) }
     ),
+  trimDatabase: (payload: {
+    before_date: string;
+    include_runs: boolean;
+    include_track_record: boolean;
+    keep_latest_run: boolean;
+    dry_run: boolean;
+  }) =>
+    req<TrimDbResult>("/api/admin/trim", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   exportCsvUrl: (resource: "holdings" | "watchlist" | "options") => `${BASE}/api/${resource}/export.csv`,
   htmlBriefingUrl: (runId: string) => `${BASE}/api/runs/${encodeURIComponent(runId)}/action-plan.html`,
 };

@@ -56,6 +56,28 @@ export type BulkImportResult = {
   total_after: number;
 };
 
+export type TrimDbResult = {
+  before_date: string;
+  dry_run: boolean;
+  include_runs: boolean;
+  include_track_record: boolean;
+  keep_latest_run: boolean;
+  runs: number;
+  run_ids: string[];
+  run_reports: number;
+  checklist_items: number;
+  track_record_recs: number;
+  track_record_scores: number;
+  total_rows: number;
+  remaining: {
+    runs: number;
+    track_record_recs: number;
+    track_record_scores: number;
+  };
+  oldest_remaining_run: string | null;
+  vacuumed?: boolean;
+};
+
 export type TopAction = {
   priority: string;
   symbol: string;

@@ -199,7 +199,7 @@ export default function HomePage() {
             />
           )}
 
-          {tab === "reports" && <ReportsTab runs={runs} initialSpotlight={spotlightSymbol} />}
+          {tab === "reports" && <ReportsTab runs={runs} initialSpotlight={spotlightSymbol} onRefresh={loadAll} />}
 
           {tab === "chat" && <ChatTab heldSymbols={holdings.map((h) => h.symbol)} />}
         </main>
