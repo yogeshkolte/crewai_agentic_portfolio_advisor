@@ -12,28 +12,54 @@ import type {
 const BASE = "/api/backend";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
-    try {
-      const err = await res.json();
-      msg = err?.detail?.errors?.join("; ") || err?.detail || err?.error || msg;
-    } catch {
-      /* ignore */
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(`${BASE}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers || {}),
+      },
+      cache: "no-store",
+      signal: init?.signal ?? controller.signal,
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const err = await res.json();
+        msg = err?.detail?.errors?.join("; ") || err?.detail || err?.error || msg;
+      } catch {
+        /* ignore */
+      }
+      throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
     }
-    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+    return (await res.json()) as T;
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error("Request timed out waiting for backend API (:8000)");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
   }
-  return res.json() as Promise<T>;
 }
 
+export type BootstrapPayload = {
+  holdings: Holding[];
+  watchlist: WatchlistItem[];
+  options: OptionsItem[];
+  cash_accounts: CashAccount[];
+  cash_total: number;
+  settings: AppSettings;
+  runs: RunSummary[];
+  latest_plan_run: RunSummary | null;
+  latest_options_run: RunSummary | null;
+};
+
 export const api = {
+  getBootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
+
   // Holdings
   getHoldings: () => req<{ items: Holding[] }>("/api/holdings"),
   batchAddHoldings: (items: Record<string, unknown>[]) =>

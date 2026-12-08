@@ -19,6 +19,7 @@ DEFAULT_SQLITE_PATH = ROOT / "data" / "advisor.db"
 _engine: Engine | None = None
 _SessionLocal: sessionmaker[Session] | None = None
 _current_url: str | None = None
+_initialized_url: str | None = None
 
 
 def get_database_url() -> str:
@@ -67,19 +68,24 @@ def get_engine(url: str | None = None) -> Engine:
 
 def reset_engine() -> None:
     """Dispose cached engine (used in tests when switching DATABASE_URL)."""
-    global _engine, _SessionLocal, _current_url
+    global _engine, _SessionLocal, _current_url, _initialized_url
     if _engine is not None:
         _engine.dispose()
     _engine = None
     _SessionLocal = None
     _current_url = None
+    _initialized_url = None
 
 
 def init_db(url: str | None = None) -> Engine:
-    from db.models import Base
+    global _initialized_url
+    target = url or get_database_url()
+    eng = get_engine(target)
+    if _initialized_url != target:
+        from db.models import Base
 
-    eng = get_engine(url)
-    Base.metadata.create_all(bind=eng)
+        Base.metadata.create_all(bind=eng)
+        _initialized_url = target
     return eng
 
 

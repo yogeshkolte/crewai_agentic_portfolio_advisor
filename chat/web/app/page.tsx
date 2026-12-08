@@ -45,27 +45,20 @@ export default function HomePage() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [h, w, o, c, s, r, lp, lo] = await Promise.all([
-        api.getHoldings(),
-        api.getWatchlist(),
-        api.getOptions(),
-        api.getCash(),
-        api.getSettings(),
-        api.getRuns(),
-        api.getLatestRun("full_crew"),
-        api.getLatestRun("options_desk"),
-      ]);
-      setHoldings(h.items);
-      setWatchlist(w.items);
-      setOptionsList(o.items);
-      setCashAccounts(c.items);
-      setCashTotal(c.total);
-      setSettings(s);
-      setRuns(r.items);
-      setLatestPlanRun(lp.run);
+      const data = await api.getBootstrap();
+      setHoldings(data.holdings);
+      setWatchlist(data.watchlist);
+      setOptionsList(data.options);
+      setCashAccounts(data.cash_accounts);
+      setCashTotal(data.cash_total);
+      setSettings(data.settings);
+      setRuns(data.runs);
+      setLatestPlanRun(data.latest_plan_run);
       // Options report may come from either an options_desk run or a full_crew run with options enabled
-      setLatestOptionsRun(lo.run || (lp.run?.reports?.options ? lp.run : null));
-      const running = r.items.find((x) => ["queued", "fetching", "running"].includes(x.status)) || null;
+      setLatestOptionsRun(
+        data.latest_options_run || (data.latest_plan_run?.reports?.options ? data.latest_plan_run : null)
+      );
+      const running = data.runs.find((x) => ["queued", "fetching", "running"].includes(x.status)) || null;
       setActiveRun(running);
       setLoadError(null);
       setInitialLoading(false);
@@ -78,19 +71,23 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     loadAll().then((ok) => {
-      if (!ok) {
+      if (!ok && !cancelled) {
         retryTimer = setTimeout(() => {
-          loadAll();
-        }, 2500);
+          if (!cancelled) loadAll();
+        }, 2000);
       }
     });
-    fetch("/api/auth/me")
+    fetch("/api/auth/me", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => setAuthUser(d))
+      .then((d) => {
+        if (!cancelled) setAuthUser(d);
+      })
       .catch(() => {});
     return () => {
+      cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
   }, [loadAll]);
@@ -176,9 +173,13 @@ export default function HomePage() {
 
         <main className="content-area">
           {loadError && (
-            <div className="alert-banner alert-danger" style={{ marginBottom: 12 }}>
-              API connection error: {loadError} — start the Python backend with{" "}
-              <code>uv run uvicorn api.server:app --port 8000</code>.
+            <div className="alert-banner alert-danger row-between" style={{ marginBottom: 12 }}>
+              <span>
+                API connection error: {loadError} — make sure <code>./start_web.sh</code> is running.
+              </span>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={loadAll}>
+                Retry
+              </button>
             </div>
           )}
 

@@ -193,11 +193,31 @@ class TrimDatabaseRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Health
+# Health & Single-Request Bootstrap
 # ---------------------------------------------------------------------------
 @app.get("/healthz")
 def healthz() -> dict:
     return {"ok": True}
+
+
+@app.get("/api/bootstrap", dependencies=[Depends(require_api_auth)])
+def api_bootstrap() -> dict:
+    """Return all initial dashboard data in a single DB session and HTTP round-trip."""
+    with get_session() as s:
+        cash_items, cash_total = repo.list_cash(s)
+        latest_plan = repo.get_latest_run(s, mode="full_crew")
+        latest_opts = repo.get_latest_run(s, mode="options_desk")
+        return {
+            "holdings": repo.list_holdings(s),
+            "watchlist": repo.list_watchlist(s),
+            "options": repo.list_options_watchlist(s),
+            "cash_accounts": cash_items,
+            "cash_total": cash_total,
+            "settings": repo.get_all_settings(s),
+            "runs": repo.list_runs(s, limit=30),
+            "latest_plan_run": latest_plan,
+            "latest_options_run": latest_opts,
+        }
 
 
 # ---------------------------------------------------------------------------
