@@ -47,8 +47,34 @@ def _parse_rows(args: argparse.Namespace) -> list[dict[str, str]]:
                 rows.append({"symbol": s, "bias": args.bias or "", "max_risk": args.max_risk or "", "target_dte": str(args.dte or ""), "notes": ""})
         return rows
 
-    path = Path(args.file) if args.file else (ROOT / "data" / "options.csv")
-    rows = load_options_csv(path)
+    rows: list[dict[str, str]] = []
+    if not args.file and os.getenv("INPUT_SOURCE", "auto").strip().lower() != "csv":
+        try:
+            from db import repository as repo
+            from db.engine import DEFAULT_SQLITE_PATH, get_session
+
+            if os.getenv("DATABASE_URL", "").strip() or DEFAULT_SQLITE_PATH.exists():
+                with get_session() as s:
+                    db_rows = repo.list_options_watchlist(s)
+                if db_rows:
+                    rows = [
+                        {
+                            "symbol": str(r.get("symbol", "")).strip().upper(),
+                            "bias": str(r.get("bias", "") or ""),
+                            "max_risk": str(r.get("max_risk", "") or ""),
+                            "target_dte": "" if r.get("target_dte") is None else str(r.get("target_dte")),
+                            "notes": str(r.get("notes", "") or ""),
+                        }
+                        for r in db_rows
+                        if str(r.get("symbol", "")).strip()
+                    ]
+                    print(f"Options watchlist loaded from database ({len(rows)} symbol(s); set INPUT_SOURCE=csv to use CSV)")
+        except Exception:  # noqa: BLE001
+            rows = []
+
+    if not rows:
+        path = Path(args.file) if args.file else (ROOT / "data" / "options.csv")
+        rows = load_options_csv(path)
     if args.bias or args.max_risk or args.dte:
         for r in rows:
             if args.bias and not r.get("bias"):

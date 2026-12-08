@@ -333,6 +333,66 @@ def _to_markdown(rows: list[dict[str, str]]) -> str:
     return "\n".join(lines)
 
 
+def _load_inputs_from_db(inputs: dict) -> bool:
+    """Populate crew inputs from SQLite/Postgres when a database exists and has holdings.
+
+    Skipped when:
+      - `INPUT_SOURCE=csv` is set in the environment (explicit CSV override),
+      - `portfolio_rows` is already provided inline (e.g. by worker.py), or
+      - neither `DATABASE_URL` nor `data/advisor.db` exists (or holdings table is empty).
+    """
+    if os.getenv("INPUT_SOURCE", "auto").strip().lower() == "csv":
+        return False
+    if isinstance(inputs.get("portfolio_rows"), list):
+        return False
+    try:
+        from db import repository as repo
+        from db.engine import DEFAULT_SQLITE_PATH, get_session
+
+        if not (os.getenv("DATABASE_URL", "").strip() or DEFAULT_SQLITE_PATH.exists()):
+            return False
+        with get_session() as s:
+            holdings = repo.list_holdings(s)
+            if not holdings:
+                return False
+            watchlist = repo.list_watchlist(s)
+            cash_accounts, cash_total = repo.list_cash(s)
+            options_rows = repo.list_options_watchlist(s)
+            settings = repo.get_all_settings(s)
+    except Exception as exc:  # noqa: BLE001 - fall back cleanly to CSVs if DB can't be read
+        _glog.warning("Could not load inputs from database; falling back to CSV files: %s", exc)
+        return False
+
+    inputs["portfolio_rows"] = holdings
+    if watchlist and not isinstance(inputs.get("watchlist_rows"), list):
+        inputs["watchlist_rows"] = watchlist
+    if cash_accounts and inputs.get("cash_total") is None:
+        inputs["cash_total"] = cash_total
+    if options_rows and not isinstance(inputs.get("options_rows"), list):
+        inputs["options_rows"] = options_rows
+
+    # Merge DB risk_profile overrides onto crew.jsonc defaults (preserving covered_calls / known_biases).
+    db_rp = settings.get("risk_profile")
+    if isinstance(db_rp, dict) and db_rp:
+        base_rp = inputs.get("risk_profile") or {}
+        if isinstance(base_rp, str):
+            base_rp = json.loads(base_rp)
+        merged_rp = dict(base_rp)
+        merged_rp.update(db_rp)
+        inputs["risk_profile"] = merged_rp
+
+    if "options_enabled" not in inputs and "options_desk_enabled" in settings:
+        # Respect crew.jsonc task list: only disable if DB explicitly turned it off or options list is empty.
+        if not settings.get("options_desk_enabled", True):
+            inputs["options_enabled"] = False
+
+    print(
+        f"Inputs loaded from database: {len(holdings)} holdings, {len(watchlist)} watchlist, "
+        f"{len(options_rows)} options, cash ${cash_total:,.0f} (set INPUT_SOURCE=csv to use CSVs)"
+    )
+    return True
+
+
 def validate_inputs(inputs: dict) -> dict:
     """Load your files, sanity-check everything, and hand clean inputs to the crew.
 
@@ -358,6 +418,9 @@ def validate_inputs(inputs: dict) -> dict:
     if missing:
         raise ValueError(f"Model provider '{models.provider()}': " + "; ".join(missing)
                          + ". Add the key to .env, or pick another provider (uv run python models.py).")
+
+    # Prefer SQLite/Postgres database when present (keeps `crewai run` in sync with Web App edits).
+    _load_inputs_from_db(inputs)
 
     # Support inline structured inputs (from worker.py / DB) while keeping local CSV fallback.
     if isinstance(inputs.get("portfolio_rows"), list):

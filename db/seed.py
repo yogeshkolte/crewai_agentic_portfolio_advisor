@@ -141,65 +141,95 @@ def seed_all(*, force: bool = False, max_runs: int = 12) -> dict[str, int]:
         runs_dir = ROOT / "output" / "runs"
         existing_runs = {r["id"] for r in repo.list_runs(s, limit=100)}
         if runs_dir.is_dir():
-            import report_formatter as rf
-
             imported_runs = 0
             folders = sorted((d for d in runs_dir.iterdir() if d.is_dir()), reverse=True)[:max_runs]
             for d in folders:
-                run_id = f"local-{d.name}"
-                if run_id in existing_runs and not force:
-                    continue
-                try:
-                    started = datetime.strptime(d.name, "%Y-%m-%d_%H%M%S").replace(tzinfo=timezone.utc)
-                except ValueError:
-                    continue
-                summary_p = d / "summary.md"
-                summary_md = summary_p.read_text(encoding="utf-8", errors="replace") if summary_p.exists() else ""
-                meta = _parse_summary_meta(summary_md) if summary_md else {"status": "completed", "provider": "gemini"}
-
-                md_files = list(d.glob("*.md"))
-                has_plan = any(f.name.endswith("07_action_plan.md") for f in md_files)
-                has_opts = any(f.name.endswith("08_options_strategies.md") for f in md_files)
-                mode = "options_desk" if (has_opts and not has_plan) else "full_crew"
-
-                if run_id not in existing_runs:
-                    repo.create_run(s, run_id=run_id, mode=mode, provider=meta["provider"])
-                repo.update_run(
-                    s,
-                    run_id,
-                    status=meta["status"],
-                    current_step="Completed" if meta["status"] == "completed" else meta["status"].title(),
-                    started_at=started,
-                    finished_at=started,
-                    duration_sec=meta.get("duration_sec"),
-                    est_cost_usd=meta.get("est_cost_usd"),
-                    tokens_in=meta.get("tokens_in", 0),
-                    tokens_out=meta.get("tokens_out", 0),
-                    degraded_count=meta.get("degraded_count", 0),
-                    data_issues_count=meta.get("data_issues_count", 0),
-                    summary_md=summary_md,
-                )
-                for f in md_files:
-                    rep_key = next((k for suf, k in REPORT_SUFFIX_MAP.items() if f.name.endswith(suf)), None)
-                    if not rep_key:
-                        continue
-                    raw = f.read_text(encoding="utf-8", errors="replace")
-                    parsed = None
-                    if rep_key == "action_plan":
-                        parsed = rf.parse_action_plan(raw, report_date=rf._date_from_filename(f))
-                        raw = parsed["formatted_md"]
-                    repo.save_run_report(
-                        s,
-                        run_id,
-                        rep_key,
-                        raw,
-                        parsed=parsed,
-                        is_degraded=raw.lstrip().startswith("> **DEGRADED REPORT**"),
-                    )
-                imported_runs += 1
+                if import_run_dir(s, d, existing_runs=existing_runs, force=force):
+                    imported_runs += 1
             if imported_runs:
                 stats["runs_imported"] = imported_runs
     return stats
+
+
+def import_run_dir(
+    session,
+    run_dir: Path,
+    *,
+    existing_runs: set[str] | None = None,
+    force: bool = False,
+) -> bool:
+    """Import a single output/runs/<YYYY-MM-DD_HHMMSS>/ folder into the database."""
+    import report_formatter as rf
+
+    run_id = f"local-{run_dir.name}"
+    if existing_runs is None:
+        existing_runs = {r["id"] for r in repo.list_runs(session, limit=200)}
+    if run_id in existing_runs and not force:
+        return False
+    try:
+        started = datetime.strptime(run_dir.name, "%Y-%m-%d_%H%M%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+
+    summary_p = run_dir / "summary.md"
+    summary_md = summary_p.read_text(encoding="utf-8", errors="replace") if summary_p.exists() else ""
+    meta = _parse_summary_meta(summary_md) if summary_md else {"status": "completed", "provider": "gemini"}
+
+    md_files = list(run_dir.glob("*.md"))
+    has_plan = any(f.name.endswith("07_action_plan.md") for f in md_files)
+    has_opts = any(f.name.endswith("08_options_strategies.md") for f in md_files)
+    mode = "options_desk" if (has_opts and not has_plan) else "full_crew"
+
+    if run_id not in existing_runs:
+        repo.create_run(session, run_id=run_id, mode=mode, provider=meta["provider"])
+        existing_runs.add(run_id)
+    repo.update_run(
+        session,
+        run_id,
+        status=meta["status"],
+        current_step="Completed" if meta["status"] == "completed" else meta["status"].title(),
+        started_at=started,
+        finished_at=started,
+        duration_sec=meta.get("duration_sec"),
+        est_cost_usd=meta.get("est_cost_usd"),
+        tokens_in=meta.get("tokens_in", 0),
+        tokens_out=meta.get("tokens_out", 0),
+        degraded_count=meta.get("degraded_count", 0),
+        data_issues_count=meta.get("data_issues_count", 0),
+        summary_md=summary_md,
+    )
+    for f in md_files:
+        rep_key = next((k for suf, k in REPORT_SUFFIX_MAP.items() if f.name.endswith(suf)), None)
+        if not rep_key:
+            continue
+        raw = f.read_text(encoding="utf-8", errors="replace")
+        parsed = None
+        if rep_key == "action_plan":
+            parsed = rf.parse_action_plan(raw, report_date=rf._date_from_filename(f))
+            raw = parsed["formatted_md"]
+        repo.save_run_report(
+            session,
+            run_id,
+            rep_key,
+            raw,
+            parsed=parsed,
+            is_degraded=raw.lstrip().startswith("> **DEGRADED REPORT**"),
+        )
+    return True
+
+
+def sync_run_dir_to_db(run_dir: Path, *, force: bool = True) -> str | None:
+    """Sync a finished CLI run directory into SQLite/Postgres if a DB is configured or present."""
+    import os
+    from db.engine import DEFAULT_SQLITE_PATH
+
+    if not (os.getenv("DATABASE_URL", "").strip() or DEFAULT_SQLITE_PATH.exists()):
+        return None
+    init_db()
+    with get_session() as s:
+        if import_run_dir(s, run_dir, force=force):
+            return f"local-{run_dir.name}"
+    return None
 
 
 def main() -> int:

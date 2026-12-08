@@ -40,6 +40,7 @@ except ImportError:
 # Cloud / headless worker never tries to pop open a local Streamlit browser window.
 os.environ.setdefault("REPORT_VIEWER", "off")
 os.environ.setdefault("CREWAI_DMN", "1")
+os.environ["ADVISOR_WORKER_MANAGED"] = "1"
 
 from db import repository as repo  # noqa: E402
 from db.engine import get_session, init_db  # noqa: E402

@@ -420,7 +420,24 @@ def _finish() -> None:
                 shutil.copy2(md, _run["dir"] / md.name)
         (_run["dir"] / "summary.md").write_text(_summary())
     print(f"\nRun report: {_run['dir'] / 'summary.md'}")
+    _sync_cli_run_to_db(_run["dir"])
     _open_viewer()
+
+
+def _sync_cli_run_to_db(run_dir: Path) -> None:
+    """Sync CLI runs (`crewai run` / `options_strategist.py`) into SQLite/Postgres for the Web App."""
+    import os
+    if os.getenv("ADVISOR_WORKER_MANAGED") == "1":
+        return
+    if os.getenv("INPUT_SOURCE", "auto").strip().lower() == "csv":
+        return
+    try:
+        from db.seed import sync_run_dir_to_db
+        run_id = sync_run_dir_to_db(run_dir, force=True)
+        if run_id:
+            print(f"Synced run to database: {run_id}")
+    except Exception as exc:  # noqa: BLE001 - DB sync must never break a CLI run
+        print(f"Database run sync skipped: {exc}")
 
 
 VIEWER_PORT = 8501  # matches .streamlit/config.toml
