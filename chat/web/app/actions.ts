@@ -140,6 +140,8 @@ export async function startRun(_prev: ActionResult | null, fd: FormData): Promis
     const mode = text(fd, "mode") as RunMode;
     if (!MODES.includes(mode)) throw new Error(`Unknown run mode: ${mode}`);
     const provider = text(fd, "provider") || undefined;
+    // Remember the choice: the saved provider is the default the next time the dialog opens.
+    if (provider) await backendFetch("/api/settings", { method: "PUT", body: { model_provider: provider } });
     const res = await backendFetch<{ run: RunSummary }>("/api/runs", { method: "POST", body: { mode, provider } });
     return res.run;
   }, (run) => `Started ${run.mode === "options_desk" ? "Options Desk" : "Full Review"} (${run.provider}).`);
